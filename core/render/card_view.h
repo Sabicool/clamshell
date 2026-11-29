@@ -18,6 +18,7 @@ struct CardViewOptions {
     int viewport_height = 240;
     float text_zoom = 0.8f;    // scales font sizes (cards are styled for big desktop screens)
     std::string media_dir;     // folder containing collection.media files
+    std::string emoji_dir;     // bundled emoji images (3ds/romfs/emoji), drawn in place of emoji
     bool night_mode = false;
     int max_height = 6000;     // cap for very long cards
     // Show sections that templates hide behind JavaScript buttons (Malleus
@@ -38,6 +39,8 @@ extern RenderTimes g_render_times;
 std::shared_ptr<Image> load_media_image(const std::string& media_dir, const std::string& name);
 // Decodes the images a card's HTML refers to, so showing it later is quick.
 void preload_media_images(const std::string& media_dir, const std::string& html);
+// Called (from any thread) for each image that took over 300 ms to read and decode.
+extern void (*g_slow_image_log)(const char* line);
 // Frees the decoded images (before a sync or download, which need the memory).
 void clear_media_image_cache();
 

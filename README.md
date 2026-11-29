@@ -137,6 +137,6 @@ make -C 3ds anki
 
 ## Licence
 
-AGPL-3.0-or-later (see [LICENSE](LICENSE)), because it ports code from Anki, which is AGPL-3.0-or-later. Bundled third-party code keeps its own licence: SQLite (public domain), zstd (BSD), mbedTLS (Apache-2.0), litehtml and gumbo (BSD/Apache-2.0), QuickJS-ng (MIT), libwebp (BSD), nlohmann/json (MIT), stb (public domain/MIT), nanosvg (zlib), Roboto (Apache-2.0), DejaVu fonts (Bitstream Vera licence) and the Mozilla CA bundle (MPL-2.0).
+AGPL-3.0-or-later (see [LICENSE](LICENSE)), because it ports code from Anki, which is AGPL-3.0-or-later. Bundled third-party code keeps its own licence: SQLite (public domain), zstd (BSD), mbedTLS (Apache-2.0), litehtml and gumbo (BSD/Apache-2.0), QuickJS-ng (MIT), libwebp (BSD), nlohmann/json (MIT), stb (public domain/MIT), nanosvg (zlib), Roboto (Apache-2.0), DejaVu fonts (Bitstream Vera licence), Twemoji emoji images (CC-BY 4.0, by Twitter and contributors, fetched by `tools/fetch_emoji.py`) and the Mozilla CA bundle (MPL-2.0).
 
 This project isn't made or endorsed by Ankitects or the Anki team.

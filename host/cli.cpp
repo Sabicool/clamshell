@@ -120,6 +120,7 @@ int main(int argc, char** argv) {
         fonts.load(exe.substr(0, exe.rfind("/build/")) + "/3ds/romfs/fonts", e);
         CardView view(fonts);
         CardViewOptions opt;
+        opt.emoji_dir = exe.substr(0, exe.rfind("/build/")) + "/3ds/romfs/emoji";
         view.render(slurp(argv[2]), argc > 4 ? slurp(argv[4]) : std::string(), 0, opt);
         view.canvas().save_png(argv[3]);
         printf("%d px tall\n", view.content_height());
@@ -298,6 +299,7 @@ int main(int argc, char** argv) {
         std::string root = exe.substr(0, exe.rfind("/build/"));
         if (!fonts.load(root + "/3ds/romfs/fonts", err)) { fprintf(stderr, "%s\n", err.c_str()); return 1; }
         CardViewOptions opt;
+        opt.emoji_dir = exe.substr(0, exe.rfind("/build/")) + "/3ds/romfs/emoji";
         if (argc > 5) opt.media_dir = argv[5];
         if (argc > 6) opt.text_zoom = (float)atof(argv[6]);
         if (getenv("ANKI3DS_REVEAL")) opt.reveal_hidden = true;
@@ -366,6 +368,7 @@ int main(int argc, char** argv) {
         std::string root = exe.substr(0, exe.rfind("/build/"));
         if (!fonts.load(root + "/3ds/romfs/fonts", err)) { fprintf(stderr, "%s\n", err.c_str()); return 1; }
         CardViewOptions opt;
+        opt.emoji_dir = exe.substr(0, exe.rfind("/build/")) + "/3ds/romfs/emoji";
         if (argc > 4) opt.media_dir = argv[4];
         std::vector<int64_t> ids;
         {

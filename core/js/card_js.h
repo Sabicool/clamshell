@@ -18,6 +18,9 @@ public:
     // onShownHook, and returns the resulting HTML. `storage` carries
     // sessionStorage/localStorage between the question and answer sides.
     std::string run(const std::string& body_html, std::map<std::string, std::string>& storage);
+    // where storage changes go from now on (when a script prepared with a
+    // copy of the storage takes over from the one on screen)
+    void set_storage(std::map<std::string, std::string>& storage) { storage_ = &storage; }
     // Shows the answer the way Anki's reviewer does: the page (globals, event
     // listeners, timers) stays, its body is replaced and the new scripts run.
     std::string show_answer(const std::string& body_html);

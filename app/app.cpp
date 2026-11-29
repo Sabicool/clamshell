@@ -1,4 +1,6 @@
 #include "app.h"
+
+#include <mutex>
 #include "../core/version.h"
 
 #include <sys/stat.h>
@@ -123,7 +125,8 @@ static void flush_timing(const std::string& dir) {
         step_t_ = pf_.local_clock_ms();                                           \
     } while (0)
 
-App::App(Platform& p) : pf_(p) {}
+static void bg_note(const char* line);
+App::App(Platform& p) : pf_(p) { g_slow_image_log = bg_note; }
 App::~App() {
     finish_job();
     worker_.wait();
@@ -135,9 +138,26 @@ void App::flush_logs() { flush_timing(pf_.data_dir()); }
 
 void App::note(const std::string& line) { timing_buf_ += line + "\n"; }
 
+// lines from other threads (slow images), moved into the timing log each frame
+static std::mutex g_bg_notes_lock;
+static std::string g_bg_notes;
+static void bg_note(const char* line) {
+    std::lock_guard<std::mutex> l(g_bg_notes_lock);
+    g_bg_notes += "    ";
+    g_bg_notes += line;
+    g_bg_notes += "\n";
+}
+
 // A couple of kilobytes of timings at a time, written by the worker so the
 // SD card write never holds up the screen.
 void App::write_logs_in_background() {
+    {
+        std::lock_guard<std::mutex> l(g_bg_notes_lock);
+        if (!g_bg_notes.empty()) {
+            timing_buf_ += g_bg_notes;
+            g_bg_notes.clear();
+        }
+    }
     if (timing_buf_.size() < 2048 || job_pending_) return;
     std::string data;
     data.swap(timing_buf_);
@@ -657,8 +677,8 @@ void App::draw_header(Canvas& c, const std::string& title, const std::string& ri
     const Theme& t = theme(settings_.night);
     c.fill_rect(0, 0, c.width(), 24, t.panel);
     c.fill_rect(0, 24, c.width(), 1, t.border);
-    text(c, fonts_, 8, 3, title, 15, t.text, FACE_SANS_BOLD);
-    if (!right.empty()) text(c, fonts_, c.width() - 8 - text_w(fonts_, right, 13), 5, right, 13, t.dim);
+    text(c, fonts_, 18, 3, title, 15, t.text, FACE_SANS_BOLD);
+    if (!right.empty()) text(c, fonts_, c.width() - 18 - text_w(fonts_, right, 13), 5, right, 13, t.dim);
 }
 
 void App::draw_decks() {
@@ -671,32 +691,32 @@ void App::draw_decks() {
     strftime(clock, sizeof clock, "%a %H:%M", &tmv);
     draw_header(top, "Decks", clock);
     const int row_h = 23, visible = 9;
-    text(top, fonts_, 268, 27, "New", 11, t.new_c, FACE_SANS_BOLD);
-    text(top, fonts_, 308, 27, "Learn", 11, t.learn_c, FACE_SANS_BOLD);
-    text(top, fonts_, 352, 27, "Due", 11, t.review_c, FACE_SANS_BOLD);
+    text(top, fonts_, 256, 27, "New", 11, t.new_c, FACE_SANS_BOLD);
+    text(top, fonts_, 296, 27, "Learn", 11, t.learn_c, FACE_SANS_BOLD);
+    text(top, fonts_, 338, 27, "Due", 11, t.review_c, FACE_SANS_BOLD);
     for (int i = 0; i < visible && list_scroll_ + i < (int)rows_.size(); i++) {
         const DeckRow& r = rows_[list_scroll_ + i];
         int y = 40 + i * row_h;
         bool selected = list_scroll_ + i == sel_;
-        if (selected) top.fill_round_rect(4, y, 392, row_h - 1, 6, t.accent);
+        if (selected) top.fill_round_rect(14, y, 372, row_h - 1, 6, t.accent);  // 14 px margins
         uint32_t tc = selected ? t.accent_text : t.text;
-        int x = 10 + r.depth * 12;
+        int x = 22 + r.depth * 12;
         if (r.has_children) text(top, fonts_, (float)x, (float)y + 3, r.collapsed ? "▸" : "▾", 13, selected ? tc : t.dim);
-        text(top, fonts_, (float)x + 12, (float)y + 3, fit(fonts_, r.name, 14, 250 - x), 14, tc);
+        text(top, fonts_, (float)x + 12, (float)y + 3, fit(fonts_, r.name, 14, 240 - x), 14, tc);
         auto num = [&](uint32_t v, float cx, uint32_t col) {
             std::string s = std::to_string(v);
             uint32_t c = v == 0 ? (selected ? rgba(255, 255, 255, 120) : t.border) : (selected ? tc : col);
             text(top, fonts_, cx - text_w(fonts_, s, 14) / 2, (float)y + 3, s, 14, c);
         };
-        num(r.counts.new_count, 280, t.new_c);
-        num(r.counts.learn_count, 324, t.learn_c);
-        num(r.counts.review_count, 362, t.review_c);
+        num(r.counts.new_count, 268, t.new_c);
+        num(r.counts.learn_count, 312, t.learn_c);
+        num(r.counts.review_count, 350, t.review_c);
     }
     if (rows_.empty()) text_centered(top, fonts_, {0, 100, 400, 30}, "No decks yet. Press X to sync.", 15, t.dim);
     if ((int)rows_.size() > visible) {
         int bar_h = 207 * visible / (int)rows_.size();
         int bar_y = 40 + (207 - bar_h) * list_scroll_ / std::max(1, (int)rows_.size() - visible);
-        top.fill_round_rect(396, bar_y, 3, bar_h, 1, t.border);
+        top.fill_round_rect(389, bar_y, 3, bar_h, 1, t.border);
     }
 
     bottom.resize(320, 240, t.bg);
@@ -764,9 +784,7 @@ void App::next_card() {
 }
 
 void App::present_card(const std::string& err) {
-    // the card on screen's answer may still be running in script_
-    if (ahead_ && !ahead_->done) prep_.wait_until([this] { return ahead_->done.load(); });
-    ahead_.reset();
+    ahead_.reset();  // (a job still running finishes on its own, unused)
     collect_prefetch();
     // the next card may be on its way already: better to wait for it than redo it
     if (card_ && prefetch_job_ && prefetch_job_->card_id == card_->id && !prefetch_job_->done) {
@@ -819,6 +837,9 @@ void App::present_card(const std::string& err) {
     if (prefetch_ && prefetch_->card_id == card_->id) {
         rendered_ = std::move(prefetch_->rendered);
         script_ = std::move(prefetch_->script);
+        // what its script stored while being prepared joins the session's storage
+        for (auto& [k, v] : prefetch_->storage) js_storage_[k] = v;
+        if (script_) script_->set_storage(js_storage_);
         current_html_ = std::move(prefetch_->html);
         std::swap(view_, prefetch_->view);
         cancel_prefetch();
@@ -826,7 +847,6 @@ void App::present_card(const std::string& err) {
         STEP_TIME("  prefetched");
     } else {
         cancel_prefetch();
-        settle_prep();  // a discarded job may still be using js_storage_
         rendered_.question = card_->question;
         rendered_.answer = card_->answer;
         rendered_.css = card_->css;
@@ -853,6 +873,8 @@ void App::present_card(const std::string& err) {
 CardViewOptions App::view_options() const {
     CardViewOptions opt;
     opt.media_dir = media_dir_;
+    std::string fonts = pf_.fonts_dir();
+    opt.emoji_dir = fonts.substr(0, fonts.rfind('/')) + "/emoji";  // beside the fonts
     opt.text_zoom = settings_.text_zoom;
     opt.night_mode = settings_.night;
     opt.reveal_hidden = answer_shown_ && settings_.reveal_hidden;  // extra sections belong to the answer side
@@ -909,7 +931,8 @@ void App::start_prefetch() {
     opt.reveal_hidden = false;  // question side
     bool scripts = settings_.run_scripts;
     std::string dir = media_dir_;
-    worker_.submit([this, e, id, job, opt, scripts, dir] {
+    auto storage = js_storage_;
+    worker_.submit([this, e, id, job, opt, scripts, dir, storage] {
         std::optional<StudyCard> c;
         try {
             c = e->render(id);
@@ -919,20 +942,20 @@ void App::start_prefetch() {
             job->done = true;
             return;
         }
-        submit_prep(job, *c, opt, scripts, dir);
+        submit_prep(job, *c, opt, scripts, dir, storage);
     });
 }
 
 void App::prepare_prefetch(std::shared_ptr<PrefetchJob> job, const StudyCard& c) {
     CardViewOptions opt = view_options();
     opt.reveal_hidden = false;  // question side
-    submit_prep(job, c, opt, settings_.run_scripts, media_dir_);
+    submit_prep(job, c, opt, settings_.run_scripts, media_dir_, js_storage_);
 }
 
 // Any thread: everything it needs is passed in.
 void App::submit_prep(std::shared_ptr<PrefetchJob> job, StudyCard c, CardViewOptions opt, bool scripts,
-                      std::string dir) {
-    prep_.submit([this, job, c, opt, scripts, dir] {
+                      std::string dir, std::map<std::string, std::string> storage) {
+    prep_.submit([this, job, c, opt, scripts, dir, storage] {
         int64_t t0 = pf_.local_clock_ms();
         try {
         preload_media_images(dir, c.question + c.answer);
@@ -943,9 +966,10 @@ void App::submit_prep(std::shared_ptr<PrefetchJob> job, StudyCard c, CardViewOpt
         p->rendered.answer = c.answer;
         p->rendered.css = c.css;
         p->rendered.ord = c.ord;
+        p->storage = storage;
         if (scripts) {
             p->script = std::make_unique<js::CardScript>();
-            p->html = p->script->run(p->rendered.question, js_storage_);
+            p->html = p->script->run(p->rendered.question, p->storage);
         } else {
             p->html = p->rendered.question;
         }
@@ -968,14 +992,21 @@ void App::start_answer_ahead() {
     a->opts = view_options();
     a->opts.reveal_hidden = settings_.reveal_hidden;  // as it will be once the answer shows
     ahead_ = a;
-    js::CardScript* sc = script_.get();
-    std::string answer = rendered_.answer, css = rendered_.css, dir = media_dir_;
+    bool scripts = script_ != nullptr;
+    a->storage = js_storage_;
+    std::string question = rendered_.question, answer = rendered_.answer, css = rendered_.css, dir = media_dir_;
     int ord = rendered_.ord;
-    prep_.submit([this, a, sc, answer, css, ord, dir] {
+    prep_.submit([this, a, scripts, question, answer, css, ord, dir] {
         int64_t t0 = pf_.local_clock_ms();
         try {
             preload_media_images(dir, answer);
-            a->html = sc ? sc->show_answer(answer) : answer;
+            if (scripts) {
+                a->script = std::make_unique<js::CardScript>();
+                a->script->run(question, a->storage);
+                a->html = a->script->show_answer(answer);
+            } else {
+                a->html = answer;
+            }
             a->view = std::make_unique<CardView>(fonts_);
             a->view->render(a->html, css, ord, a->opts);
         } catch (const std::exception&) {
@@ -1005,6 +1036,11 @@ void App::show_answer() {
         snprintf(line, sizeof line, "answer prepared in the background: %.0f ms", a->ms);
         STEP_NOTE(line);
         current_html_ = a->html;
+        if (a->script) {  // the prepared script, now showing the answer, takes over
+            js_storage_ = a->storage;
+            script_ = std::move(a->script);
+            script_->set_storage(js_storage_);
+        }
         CardViewOptions now = view_options();
         if (a->view && now.text_zoom == a->opts.text_zoom && now.night_mode == a->opts.night_mode &&
             now.reveal_hidden == a->opts.reveal_hidden) {
@@ -1366,17 +1402,7 @@ void App::run_action(const std::string& a) {
         // the card's script may change shared storage, so the prepared next card is redone
         cancel_prefetch();
         if (answer_shown_) prefetch_due_ = true;
-        settle_prep();
-        bool restart_ahead = false;
-        if (!answer_shown_ && ahead_) {
-            // the answer was prepared in this script already: start it again on the question
-            ahead_.reset();
-            script_ = std::make_unique<js::CardScript>();
-            current_html_ = script_->run(rendered_.question, js_storage_);
-            restart_ahead = true;
-        }
         bool changed = script_->key(a.substr(4));
-        if (restart_ahead) start_answer_ahead();
         if (changed) {
             current_html_ = script_->html();
             int keep = scroll_;

@@ -174,6 +174,7 @@ private:
         StudyCard card;
         RenderedCard rendered;
         std::unique_ptr<js::CardScript> script;
+        std::map<std::string, std::string> storage;  // the script's copy of js_storage_
         std::string html;
         std::unique_ptr<CardView> view;
     };
@@ -191,7 +192,7 @@ private:
     void start_prefetch();                               // for next_id_
     void prepare_prefetch(std::shared_ptr<PrefetchJob> job, const StudyCard& c);  // the prep_ part
     void submit_prep(std::shared_ptr<PrefetchJob> job, StudyCard c, CardViewOptions opt, bool scripts,
-                     std::string dir);
+                     std::string dir, std::map<std::string, std::string> storage);
     void collect_prefetch();                             // takes a finished job's result
     // The answer side of the card on screen, prepared on prep_ while the
     // question is showing: its script (in script_) and layout.
@@ -202,6 +203,10 @@ private:
         CardViewOptions opts;
         double ms = 0;
         bool failed = false;
+        // its own script, run on the question and then the answer, with a copy
+        // of the storage: the one on screen stays free for keys (ZL etc.)
+        std::unique_ptr<js::CardScript> script;
+        std::map<std::string, std::string> storage;
     };
     std::shared_ptr<AheadJob> ahead_;
     void start_answer_ahead();

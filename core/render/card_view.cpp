@@ -204,6 +204,7 @@ html { background: #ffffff; }
 body { margin: 6px; overflow-wrap: break-word; }
 .card { font-family: sans-serif; font-size: 20px; text-align: center; color: black; background-color: white; }
 img { max-width: 100%; height: auto; }
+img.clamshell-emoji { height: 1.15em; width: auto; max-width: none; vertical-align: -0.22em; margin: 0 0.05em; display: inline; }
 .cloze { font-weight: bold; color: #0000ff; }
 .cloze-inactive { }
 hr#answer { margin: 8px 0; }
@@ -418,16 +419,31 @@ std::shared_ptr<Image> load_media_image(const std::string& media_dir, const std:
     bool known = false;
     auto img = g_images.find(key, known);
     if (known) return img;
+    auto t0 = std::chrono::steady_clock::now();
     try {
         img = decode_file(key, name);
     } catch (const std::bad_alloc&) {
         img = nullptr;  // not enough memory for this one: show the card without it
+    }
+    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (ms > 300 && g_slow_image_log) {
+        long bytes = 0;
+        if (FILE* f = fopen(key.c_str(), "rb")) {
+            fseek(f, 0, SEEK_END);
+            bytes = ftell(f);
+            fclose(f);
+        }
+        char line[400];
+        snprintf(line, sizeof line, "slow image: %s, %ld KB, %s, %.0f ms", name.c_str(), bytes / 1024,
+                 img ? (std::to_string(img->w) + "x" + std::to_string(img->h) + " kept").c_str() : "not shown", ms);
+        g_slow_image_log(line);
     }
     g_images.put(key, img);
     return img;
 }
 
 void clear_media_image_cache() { g_images.clear(); }
+void (*g_slow_image_log)(const char*) = nullptr;
 
 void preload_media_images(const std::string& media_dir, const std::string& html) {
     if (media_dir.empty()) return;
@@ -458,6 +474,12 @@ public:
     // Drawing transform for the magnifier: output = (layout - z) * zs.
     // At zs = 1 and z = 0 this is the normal render.
     float zs = 1.0f, zx = 0.0f, zy = 0.0f;
+    // The page zoom (the text-size setting): the card is laid out
+    // width / zoom CSS pixels wide at its own sizes and drawn at this scale,
+    // like zooming a page in a browser, so text, spacing, borders and images
+    // keep their proportions.
+    float zoom = 1.0f;
+    float layout_width() const { return opt.width / zoom; }
     int X(float v) const { return (int)std::floor((v - zx) * zs); }
     int Y(float v) const { return (int)std::floor((v - zy) * zs); }
     int L(float v) const { return (int)std::ceil(v * zs); }
@@ -468,7 +490,8 @@ public:
         if (it != images.end()) return it->second;
         std::string name = url_decode(src);
         std::shared_ptr<Image> img;
-        if (name.find("://") == std::string::npos && !opt.media_dir.empty()) img = load_media_image(opt.media_dir, name);
+        if (name.rfind("clamshell-emoji/", 0) == 0) img = load_media_image(opt.emoji_dir, name.substr(16));
+        else if (name.find("://") == std::string::npos && !opt.media_dir.empty()) img = load_media_image(opt.media_dir, name);
         if (!img && getenv("ANKI3DS_DEBUG_IMG")) fprintf(stderr, "image failed: %s\n", name.c_str());
         images[src] = img;
         return img;
@@ -489,7 +512,7 @@ public:
         else if (italic) face = FACE_CARD_ITALIC;
         auto h = std::make_unique<FontHandle>();
         h->face = face;
-        h->px = std::max(6.0f, d.size * opt.text_zoom);
+        h->px = std::max(6.0f / zoom, (float)d.size);  // CSS pixels; drawn at zs
         h->decoration = d.decoration_line;
         h->m = fonts.metrics(face, h->px);
         if (fm) {
@@ -642,16 +665,16 @@ public:
     void get_viewport(position& vp) const override {
         vp.x = 0;
         vp.y = 0;
-        vp.width = (pixel_t)opt.width;
-        vp.height = (pixel_t)opt.viewport_height;
+        vp.width = (pixel_t)layout_width();
+        vp.height = (pixel_t)(opt.viewport_height / zoom);
     }
     element::ptr create_element(const char*, const string_map&, const std::shared_ptr<document>&) override {
         return nullptr;
     }
     void get_media_features(media_features& m) const override {
         m.type = media_type_screen;
-        m.width = m.device_width = (pixel_t)opt.width;
-        m.height = m.device_height = (pixel_t)opt.viewport_height;
+        m.width = m.device_width = (pixel_t)layout_width();
+        m.height = m.device_height = (pixel_t)(opt.viewport_height / zoom);
         m.color = 8;
         m.color_index = 0;
         m.monochrome = 0;
@@ -678,6 +701,114 @@ static void find_answer_anchor(const element::ptr& el, int& y) {
     for (auto& ch : el->children()) find_answer_anchor(ch, y);
 }
 
+// ---------------------------------------------------------------- emoji
+// The 3DS has no colour emoji font: emoji in a card's text become small
+// bundled images (Twemoji, fetched by tools/fetch_emoji.py), where there's one.
+
+static uint32_t utf8_at(const std::string& s, size_t i, size_t& len) {
+    unsigned char c = (unsigned char)s[i];
+    if (c < 0x80) { len = 1; return c; }
+    int n = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+    if (i + n > s.size()) { len = 1; return c; }
+    uint32_t cp = n == 4 ? c & 7 : n == 3 ? c & 15 : c & 31;
+    for (int k = 1; k < n; k++) cp = (cp << 6) | ((unsigned char)s[i + k] & 63);
+    len = n;
+    return cp;
+}
+static bool emoji_base(uint32_t c) {
+    return (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2190 && c <= 0x21FF) || (c >= 0x2300 && c <= 0x23FF) ||
+           (c >= 0x2600 && c <= 0x27BF) || (c >= 0x2B00 && c <= 0x2BFF) || c == 0x2934 || c == 0x2935 ||
+           c == 0x3030 || c == 0x303D;
+}
+static bool regional(uint32_t c) { return c >= 0x1F1E6 && c <= 0x1F1FF; }
+
+static bool file_exists(const std::string& path) {
+    static std::mutex m;
+    static std::unordered_map<std::string, bool> known;
+    std::lock_guard<std::mutex> l(m);
+    auto it = known.find(path);
+    if (it != known.end()) return it->second;
+    FILE* f = fopen(path.c_str(), "rb");
+    if (f) fclose(f);
+    return known[path] = f != nullptr;
+}
+
+std::string emoji_to_images(const std::string& html, const std::string& dir) {
+    if (dir.empty()) return html;
+    std::string out;
+    out.reserve(html.size());
+    bool in_tag = false;
+    for (size_t i = 0; i < html.size();) {
+        char ch = html[i];
+        if (in_tag || ch == '<') {
+            in_tag = ch != '>';
+            if (ch == '<') in_tag = true;
+            out += ch;
+            i++;
+            continue;
+        }
+        if ((unsigned char)ch < 0xE2) {
+            out += ch;
+            i++;
+            continue;
+        }
+        size_t len;
+        uint32_t c = utf8_at(html, i, len);
+        std::vector<uint32_t> seq;
+        size_t j = i;
+        if (regional(c)) {
+            size_t l2;
+            uint32_t c2 = j + len < html.size() ? utf8_at(html, j + len, l2) : 0;
+            if (regional(c2)) {
+                seq = {c, c2};
+                j += len + l2;
+            }
+        } else if (emoji_base(c)) {
+            for (;;) {
+                size_t l;
+                uint32_t b = utf8_at(html, j, l);
+                if (!emoji_base(b)) break;
+                seq.push_back(b);
+                j += l;
+                if (j < html.size()) {
+                    uint32_t v = utf8_at(html, j, l);
+                    if (v == 0xFE0F) { seq.push_back(v); j += l; }
+                }
+                if (j < html.size()) {
+                    uint32_t t = utf8_at(html, j, l);
+                    if (t >= 0x1F3FB && t <= 0x1F3FF) { seq.push_back(t); j += l; }
+                }
+                if (j < html.size()) {
+                    uint32_t z = utf8_at(html, j, l);
+                    if (z == 0x200D) { seq.push_back(z); j += l; continue; }
+                }
+                break;
+            }
+        }
+        if (seq.empty()) {
+            out.append(html, i, len);
+            i += len;
+            continue;
+        }
+        bool zwj = std::find(seq.begin(), seq.end(), 0x200D) != seq.end();
+        std::string name;
+        char hex[16];
+        for (uint32_t cp : seq) {
+            if (cp == 0xFE0F && !zwj) continue;
+            snprintf(hex, sizeof hex, "%s%x", name.empty() ? "" : "-", cp);
+            name += hex;
+        }
+        name += ".png";
+        if (file_exists(dir + "/" + name)) {
+            out += "<img class=\"clamshell-emoji\" alt=\"\" src=\"clamshell-emoji/" + name + "\">";
+        } else {
+            out.append(html, i, j - i);  // no image for it: leave the text
+        }
+        i = j;
+    }
+    return out;
+}
+
 RenderTimes g_render_times;
 
 static double now_ms() {
@@ -687,8 +818,10 @@ static double now_ms() {
 void CardView::render(const std::string& body_html, const std::string& css, int ord, const CardViewOptions& opt) {
     double t0 = now_ms();
     container_->opt = opt;
+    container_->zoom = opt.text_zoom > 0.1f ? opt.text_zoom : 1.0f;
     container_->handles.clear();
-    std::string body = render_mathjax_in_html(io_fallback(strip_scripts(body_html), opt.media_dir));
+    std::string body =
+        emoji_to_images(render_mathjax_in_html(io_fallback(strip_scripts(body_html), opt.media_dir)), opt.emoji_dir);
     if (body.compare(0, 13, "<div id=\"qa\">") != 0) body = "<div id=\"qa\">" + body + "</div>";
     // "mobile" like AnkiDroid/AnkiMobile, so templates use their small-screen layout
     // Night colours go in style attributes too: litehtml's selector cascade has given
@@ -706,18 +839,22 @@ void CardView::render(const std::string& body_html, const std::string& css, int 
     doc_ = document::createFromString(doc_html, container_.get());
     auto& doc = doc_;
     double t2 = now_ms();
-    doc->render((pixel_t)opt.width);
+    float zoom = container_->zoom;
+    doc->render((pixel_t)container_->layout_width());
     double t3 = now_ms();
-    int h = std::max((int)std::ceil(doc->height()), opt.viewport_height);
+    int h = std::max((int)std::ceil(doc->height() * zoom), opt.viewport_height);
     h = std::min(h, opt.max_height);
     content_h_ = h;
     uint32_t bg = opt.night_mode ? rgba(0x2b, 0x2b, 0x2b) : 0xFFFFFFFF;
     canvas_.resize(opt.width, h, bg);
     container_->clip_stack_canvas = &canvas_;
-    position clip(0, 0, (pixel_t)opt.width, (pixel_t)h);
+    container_->zs = zoom;
+    position clip(0, 0, (pixel_t)container_->layout_width(), (pixel_t)(h / zoom));
     doc->draw((uint_ptr)&canvas_, 0, 0, &clip);
+    container_->zs = 1.0f;
     answer_y_ = -1;
     find_answer_anchor(doc->root(), answer_y_);
+    if (answer_y_ >= 0) answer_y_ = (int)(answer_y_ * zoom);
     double t4 = now_ms();
     g_render_times.prep_ms += t1 - t0;
     g_render_times.parse_ms += t2 - t1;
@@ -728,13 +865,15 @@ void CardView::render(const std::string& body_html, const std::string& css, int 
 void CardView::draw_zoomed(Canvas& out, float scale, float src_x, float src_y) const {
     if (!doc_) return;
     CardContainer& c = *container_;
-    c.zs = scale;
-    c.zx = src_x;
-    c.zy = src_y;
+    // src_x/src_y are canvas pixels; the layout is canvas / zoom
+    float total = scale * c.zoom;
+    c.zs = total;
+    c.zx = src_x / c.zoom;
+    c.zy = src_y / c.zoom;
     out.resize(out.width(), out.height(), c.opt.night_mode ? NIGHT_BG : 0xFFFFFFFF);
     Canvas* saved = c.clip_stack_canvas;
     c.clip_stack_canvas = &out;
-    position clip(src_x, src_y, out.width() / scale, out.height() / scale);  // in layout pixels
+    position clip(c.zx, c.zy, out.width() / total, out.height() / total);  // in layout pixels
     doc_->draw((uint_ptr)&out, 0, 0, &clip);
     c.clip_stack_canvas = saved;
     c.zs = 1.0f;
