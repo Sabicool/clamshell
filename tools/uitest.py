@@ -107,6 +107,8 @@ select Malleus Clinical Medicine
 key A
 key A
 shot 13-night-answer
+holdshot ZR 20 -110 -110 13b-night-ring
+holdshot ZR 20 0 0 13c-ring-none
 key A
 key START
 shot 14-auto-synced-after-studying

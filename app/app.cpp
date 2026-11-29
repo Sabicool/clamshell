@@ -1713,9 +1713,19 @@ bool App::on_ring(const Input& in) {
         ring_frames_++;
         if (!ring_open_ && (pf_.local_clock_ms() - ring_press_ms_ >= 250 || ring_frames_ >= 15)) {
             ring_open_ = true;
+            ring_anim_ = 0;
             dirty = true;
         }
         if (!ring_open_) return false;  // still could be a tap: other buttons work meanwhile
+        if (ring_anim_ < 6) {  // growing in
+            ring_anim_++;
+            dirty = true;
+        }
+        if (std::abs(in.stick_x - ring_stick_x_) > 6 || std::abs(in.stick_y - ring_stick_y_) > 6) {
+            ring_stick_x_ = in.stick_x;
+            ring_stick_y_ = in.stick_y;
+            dirty = true;
+        }
         int sel = -1;
         int dx = in.stick_x, dy = in.stick_y;
         if (dx * dx + dy * dy > 60 * 60) {
@@ -1744,25 +1754,125 @@ bool App::on_ring(const Input& in) {
     return true;
 }
 
+// The icon a ring slot shows: a bundled emoji image, or "" (then drawn: flags, keys).
+static const char* ring_icon(const std::string& a) {
+    if (a == "suspend" || a == "suspend_note") return "23f8.png";  // ⏸️
+    if (a == "bury" || a == "bury_note") return "1f4a4.png";       // 💤
+    if (a == "mark") return "2b50.png";                             // ⭐
+    if (a == "undo") return "21a9.png";                             // ↩️
+    if (a == "scratchpad") return "270f.png";                       // ✏️
+    if (a == "extra") return "1f4d6.png";                           // 📖
+    if (a == "zoom") return "1f50d.png";                            // 🔍
+    if (a == "menu") return "1f4cb.png";                            // 📋
+    if (a == "page_up") return "23eb.png";                          // ⏫
+    if (a == "page_down") return "23ec.png";                        // ⏬
+    return "";
+}
+
+// A ring of eight wedges on the bottom screen, over the dimmed review: each
+// shows its action's icon; the one the circle pad points at lights up and
+// moves out a little, and its name is in the middle. It grows in over six
+// frames (~0.1 s) when it opens.
 void App::draw_ring() {
     const Theme& t = theme(settings_.night);
-    // dim the bottom screen, then the eight actions around a centre
+    float grow = std::min(1.0f, (ring_anim_ + 1) / 6.0f);
+    float ease = 1 - (1 - grow) * (1 - grow) * (1 - grow);  // fast, then settling
+    // dim what's behind
+    uint8_t dim = (uint8_t)(170 * ease);
     for (int y = 0; y < 240; y++)
-        for (int x = 0; x < 320; x++) bottom.blend(x, y, rgba(0, 0, 0), 185);
-    const int cx = 160, cy = 120, r = 84;
-    bottom.fill_circle(cx, cy, 22, t.panel);
-    text_centered(bottom, fonts_, {cx - 40, cy - 9, 80, 18}, ring_sel_ < 0 ? "cancel" : "let go", 11, t.dim);
-    for (int i = 0; i < 8; i++) {
-        double a = i * M_PI / 4;
-        int x = cx + (int)std::lround(std::sin(a) * r), y = cy - (int)std::lround(std::cos(a) * r);
-        std::string label = action_short_label(action_for(RING_IDS[i]));
-        if (label.empty()) label = "—";
-        bool sel = i == ring_sel_;
-        int w = std::max(56, (int)text_w(fonts_, label, 12) + 16);
-        bottom.fill_round_rect(x - w / 2, y - 14, w, 28, 12, sel ? t.accent : t.panel);
-        text_centered(bottom, fonts_, {x - w / 2, y - 8, w, 16}, label, 12, sel ? t.accent_text : t.text,
-                      sel ? FACE_SANS_BOLD : FACE_SANS);
+        for (int x = 0; x < 320; x++) bottom.blend(x, y, rgba(0, 0, 0), dim);
+    const float cx = 160, cy = 122;
+    const float r_in = 40 * (0.7f + 0.3f * ease), r_out = 100 * (0.7f + 0.3f * ease), pop = 7;
+    const float eighth = (float)M_PI / 4;
+    uint32_t wedge = settings_.night ? rgba(58, 58, 62) : rgba(248, 248, 250);
+    uint32_t edge = settings_.night ? rgba(90, 90, 96) : rgba(205, 205, 212);
+    uint8_t alpha = (uint8_t)(255 * ease);
+    // wedges, anti-aliased, with a small gap between them
+    for (int y = (int)(cy - r_out - pop - 2); y <= (int)(cy + r_out + pop + 2); y++) {
+        if (y < 0 || y >= 240) continue;
+        for (int x = (int)(cx - r_out - pop - 2); x <= (int)(cx + r_out + pop + 2); x++) {
+            if (x < 0 || x >= 320) continue;
+            float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
+            float d = std::sqrt(dx * dx + dy * dy);
+            if (d < r_in - 1 || d > r_out + pop + 1) continue;
+            float ang = std::atan2(dx, -dy);  // 0 up, clockwise
+            if (ang < 0) ang += 2 * (float)M_PI;
+            int sector = ((int)std::floor((ang + eighth / 2) / eighth)) % 8;
+            bool sel = sector == ring_sel_;
+            float outer = r_out + (sel ? pop * ease : 0);
+            float inner = r_in + (sel ? pop * ease * 0.4f : 0);
+            float radial = std::min(std::min(d - inner, outer - d) + 0.5f, 1.0f);
+            if (radial <= 0) continue;
+            // distance (in pixels along the arc) to the nearest wedge boundary
+            float off = ang + eighth / 2 - sector * eighth;
+            float to_edge = std::min(off, eighth - off) * d;
+            float gap = std::min(to_edge - 1.5f, 1.0f);
+            if (gap <= 0) continue;
+            float cov = std::max(0.0f, std::min(radial, gap));
+            bool rim = std::min(d - inner, outer - d) < 1.2f || to_edge < 2.7f;
+            uint32_t c = sel ? t.accent : rim ? edge : wedge;
+            bottom.blend(x, y, c, (uint8_t)(cov * alpha));
+        }
     }
+    // icons
+    for (int i = 0; i < 8; i++) {
+        std::string act = action_for(RING_IDS[i]);
+        bool sel = i == ring_sel_;
+        float mid = (r_in + r_out) / 2 + (sel ? pop * ease * 0.7f : 0);
+        float a = i * eighth;
+        int ix = (int)std::lround(cx + std::sin(a) * mid), iy = (int)std::lround(cy - std::cos(a) * mid);
+        int size = (int)((sel ? 30 : 26) * ease);
+        if (size < 4) continue;
+        const char* icon = ring_icon(act);
+        if (*icon) {
+            std::string fonts = pf_.fonts_dir();
+            if (auto img = load_media_image(fonts.substr(0, fonts.rfind('/')) + "/emoji", icon))
+                bottom.draw_image(*img, ix - size / 2, iy - size / 2, size, size);
+        } else if (act.rfind("flag:", 0) == 0) {
+            // a pennant in the flag's colour (a struck-through grey one: no flag)
+            int f = act[5] - '0';
+            uint32_t fc = f >= 1 && f <= 7 ? rgba(FLAGS[f - 1].r, FLAGS[f - 1].g, FLAGS[f - 1].b) : t.dim;
+            int h = size, w = size * 3 / 4, x0 = ix - w / 2, y0 = iy - h / 2;
+            bottom.fill_rect(x0, y0, 2, h, sel ? t.accent_text : t.text);
+            for (int yy = 0; yy < h * 3 / 5; yy++) {
+                int len = (int)((w - 2) * (1 - std::abs(yy - h * 0.3f) / (h * 0.3f)));
+                bottom.fill_rect(x0 + 2, y0 + yy, std::max(1, len), 1, fc);
+            }
+            if (!f) bottom.fill_rect(x0 - 2, iy, w + 4, 2, sel ? t.accent_text : t.text);
+        } else if (act != "none") {
+            // a keycap with the key's name
+            std::string k = action_short_label(act);
+            int w = std::max(size, (int)text_w(fonts_, k, 12) + 10), h = size * 4 / 5;
+            bottom.fill_round_rect(ix - w / 2, iy - h / 2, w, h, 5, sel ? t.accent_text : t.border);
+            bottom.fill_round_rect(ix - w / 2 + 1, iy - h / 2 + 1, w - 2, h - 3, 4, sel ? t.accent : wedge);
+            text_centered(bottom, fonts_, {ix - w / 2, iy - 8, w, 14}, k, 12, sel ? t.accent_text : t.text,
+                          FACE_SANS_BOLD);
+        }
+    }
+    // the middle: what letting go will do, and where the pad points
+    float hub = r_in - 4;
+    bottom.fill_circle((int)cx, (int)cy, (int)hub, settings_.night ? rgba(40, 40, 44) : rgba(255, 255, 255));
+    if (ring_sel_ >= 0) {
+        std::string name = action_label(action_for(RING_IDS[ring_sel_]));
+        auto lines = wrap(fonts_, name, 11, (int)(hub * 2 - 8));
+        float y = cy - lines.size() * 7.0f;
+        for (auto& l : lines) {
+            text_centered(bottom, fonts_, {(int)(cx - hub), (int)y, (int)(hub * 2), 14}, l, 11, t.text,
+                          FACE_SANS_BOLD);
+            y += 14;
+        }
+    } else {
+        text_centered(bottom, fonts_, {(int)(cx - hub), (int)cy - 14, (int)(hub * 2), 14}, "push to", 11, t.dim);
+        text_centered(bottom, fonts_, {(int)(cx - hub), (int)cy, (int)(hub * 2), 14}, "choose", 11, t.dim);
+    }
+    // the circle pad's position, as a dot inside the hub
+    float px = ring_stick_x_ / 156.0f, py = -ring_stick_y_ / 156.0f;
+    float len = std::sqrt(px * px + py * py);
+    if (len > 1) px /= len, py /= len;
+    if (len > 0.15f)
+        bottom.fill_circle((int)(cx + px * (hub - 6)), (int)(cy + py * (hub - 6)), 3, t.accent);
+    const char* hint = ring_sel_ >= 0 ? "let go to do it  ·  centre to cancel" : "let go to cancel";
+    text_centered(bottom, fonts_, {0, 3, 320, 14}, hint, 11, rgba(235, 235, 235));
 }
 
 void App::on_review(const Input& in) {

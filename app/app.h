@@ -258,7 +258,7 @@ private:
     int btn_sel_ = 0, btn_scroll_ = 0;
     // the ring (hold the ring button, push the circle pad, let go)
     bool ring_pending_ = false, ring_open_ = false;
-    int ring_sel_ = -1, ring_frames_ = 0;
+    int ring_sel_ = -1, ring_frames_ = 0, ring_anim_ = 0, ring_stick_x_ = 0, ring_stick_y_ = 0;
     int64_t ring_press_ms_ = 0;
     uint32_t ring_key() const;
     bool on_ring(const Input& in);  // true if the ring took this frame's input
