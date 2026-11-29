@@ -36,6 +36,7 @@ struct Input {
     int tx = 0, ty = 0;
     int scroll = 0;    // circle pad / c-stick vertical, pixels per frame (+ = down)
     int scroll_x = 0;  // and horizontal (+ = right)
+    int stick_x = 0, stick_y = 0;  // the circle pad's position, -156..156 (+y = up), for the ring
 };
 
 class Platform {
@@ -68,6 +69,7 @@ struct Settings {
     bool run_scripts = true;     // run card templates' JavaScript (QuickJS)
     int auto_sync = 3;           // 0 off, 1 when the app opens, 2 after studying, 3 both
     bool scratchpad = false;     // bottom screen is a stylus scratchpad while reviewing
+    std::string ring_button = "ZR";  // hold it to open the ring (tap: its usual action)
     ButtonMap buttons = default_buttons();         // for every note type
     std::map<std::string, ButtonMap> nt_buttons;   // note type id -> its own set
     void load(const std::string& path);
@@ -114,6 +116,10 @@ private:
     // interface never waits and collection calls never queue behind it.
     // HTML layout and card scripts recurse deeply; core 2 if the app has it, else the app's own core
     Worker prep_{4 * 1024 * 1024, {2, -2}};
+    // writes screen-sized copies of slow images to the SD card (image cache)
+    Worker files_{64 * 1024, {-2}};
+    SyncState sync_state_;  // shown on the deck screen
+    void refresh_sync_state();
     struct AnswerJob {
         bool ok = false;
         std::string err, io;
@@ -249,7 +255,14 @@ private:
     std::string action_for(const std::string& button) const;
     void run_action(const std::string& action);
     std::string button_hints() const;
-    int btn_sel_ = 0;
+    int btn_sel_ = 0, btn_scroll_ = 0;
+    // the ring (hold the ring button, push the circle pad, let go)
+    bool ring_pending_ = false, ring_open_ = false;
+    int ring_sel_ = -1, ring_frames_ = 0;
+    int64_t ring_press_ms_ = 0;
+    uint32_t ring_key() const;
+    bool on_ring(const Input& in);  // true if the ring took this frame's input
+    void draw_ring();
     int64_t btn_mid_ = 0;  // 0: editing the set for all note types
     Mode btn_return_ = Mode::Settings;
     void open_buttons(int64_t mid, Mode ret);

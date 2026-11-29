@@ -8,17 +8,29 @@ const std::vector<AssignableButton>& assignable_buttons() {
     static const std::vector<AssignableButton> b = {
         {"L", "L", K_L},     {"R", "R", K_R},         {"ZL", "ZL", K_ZL},
         {"ZR", "ZR", K_ZR},  {"LEFT", "◀", K_LEFT},  {"RIGHT", "▶", K_RIGHT},
+        // the ring: hold the ring button and push the circle pad (no key of their own)
+        {"RING_U", "Ring ↑", 0},  {"RING_UR", "Ring ↗", 0}, {"RING_R", "Ring →", 0},  {"RING_DR", "Ring ↘", 0},
+        {"RING_D", "Ring ↓", 0},  {"RING_DL", "Ring ↙", 0}, {"RING_L", "Ring ←", 0},  {"RING_UL", "Ring ↖", 0},
     };
     return b;
+}
+
+const char* const RING_IDS[8] = {"RING_U", "RING_UR", "RING_R", "RING_DR", "RING_D", "RING_DL", "RING_L", "RING_UL"};
+
+const std::vector<std::string>& ring_button_choices() {
+    static const std::vector<std::string> c = {"ZR", "ZL", "R", "L", "none"};
+    return c;
 }
 
 static const char* FLAG_NAMES[] = {"red", "orange", "green", "blue", "pink", "turquoise", "purple"};
 
 const std::vector<std::string>& button_actions() {
     static const std::vector<std::string> list = [] {
-        std::vector<std::string> v = {"none",       "page_up", "page_down", "extra",  "zoom", "undo",
-                                      "menu",       "scratchpad", "bury",   "suspend", "mark"};
+        std::vector<std::string> v = {"none",   "page_up",      "page_down", "extra",        "zoom",
+                                      "undo",   "menu",         "scratchpad", "bury",        "bury_note",
+                                      "suspend", "suspend_note", "mark"};
         for (int i = 1; i <= 7; i++) v.push_back("flag:" + std::to_string(i));
+        v.push_back("flag:0");
         for (const char* k : {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space", "Enter", "Escape"})
             v.push_back(std::string("key:") + k);
         for (char c = 'A'; c <= 'Z'; c++) v.push_back(std::string("key:Key") + c);
@@ -49,7 +61,10 @@ std::string action_short_label(const std::string& a) {
     if (a == "extra") return "extra";
     if (a == "zoom") return "zoom";
     if (a == "scratchpad") return "scratchpad";
+    if (a == "flag:0") return "no flag";
     if (a.rfind("flag:", 0) == 0) return std::string("flag ") + FLAG_NAMES[(a[5] - '1') % 7];
+    if (a == "bury_note") return "bury note";
+    if (a == "suspend_note") return "suspend note";
     return a == "none" ? "" : a;
 }
 
@@ -65,6 +80,9 @@ std::string action_label(const std::string& a) {
     if (a == "bury") return "Bury card";
     if (a == "suspend") return "Suspend card";
     if (a == "mark") return "Mark/unmark note";
+    if (a == "bury_note") return "Bury note";
+    if (a == "suspend_note") return "Suspend note";
+    if (a == "flag:0") return "Remove flag";
     if (a.rfind("flag:", 0) == 0) return std::string("Flag ") + FLAG_NAMES[(a[5] - '1') % 7];
     if (a.rfind("key:", 0) == 0) return "Card key " + action_short_label(a);
     return a;
@@ -73,8 +91,11 @@ std::string action_label(const std::string& a) {
 // Works for Malleus out of the box: ◀ ▶ hide and reveal one-by-one clozes on
 // the front, ZL sends N, which reveals on the front and opens the next resource on the back.
 const ButtonMap& default_buttons() {
-    static const ButtonMap m = {{"L", "page_up"},     {"R", "page_down"},          {"ZL", "key:KeyN"},
-                                {"ZR", "extra"},      {"LEFT", "key:ArrowLeft"}, {"RIGHT", "key:ArrowRight"}};
+    static const ButtonMap m = {{"L", "page_up"},       {"R", "page_down"},          {"ZL", "key:KeyN"},
+                                {"ZR", "extra"},        {"LEFT", "key:ArrowLeft"}, {"RIGHT", "key:ArrowRight"},
+                                {"RING_U", "suspend"},  {"RING_UR", "mark"},       {"RING_R", "bury"},
+                                {"RING_DR", "flag:1"},  {"RING_D", "undo"},        {"RING_DL", "scratchpad"},
+                                {"RING_L", "extra"},    {"RING_UL", "zoom"}};
     return m;
 }
 

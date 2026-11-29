@@ -45,6 +45,7 @@ void Settings::load(const std::string& path) {
     run_scripts = j.value("run_scripts", run_scripts);
     scratchpad = j.value("scratchpad", scratchpad);
     auto_sync = std::clamp(j.value("auto_sync", auto_sync), 0, 3);
+    ring_button = j.value("ring_button", ring_button);
     if (j.contains("buttons") && j["buttons"].is_object())
         for (auto& [k, v] : j["buttons"].items())
             if (v.is_string()) buttons[k] = v.get<std::string>();
@@ -59,7 +60,7 @@ void Settings::save(const std::string& path) const {
     json j = {{"endpoint", endpoint}, {"hkey", hkey},       {"username", username},
               {"text_zoom", text_zoom}, {"night", night}, {"auto_media", auto_media},
               {"reveal_hidden", reveal_hidden}, {"tz_auto", tz_auto}, {"run_scripts", run_scripts},
-              {"scratchpad", scratchpad}, {"auto_sync", auto_sync}};
+              {"scratchpad", scratchpad}, {"auto_sync", auto_sync}, {"ring_button", ring_button}};
     if (minutes_west) j["minutes_west"] = *minutes_west;
     j["buttons"] = buttons;
     j["note_type_buttons"] = nt_buttons;
@@ -126,11 +127,32 @@ static void flush_timing(const std::string& dir) {
     } while (0)
 
 static void bg_note(const char* line);
-App::App(Platform& p) : pf_(p) { g_slow_image_log = bg_note; }
+static Worker* g_files_worker = nullptr;
+static void write_cached_image(const std::string& path, std::vector<uint8_t> data) {
+    auto shared = std::make_shared<std::vector<uint8_t>>(std::move(data));
+    auto job = [path, shared] {
+        std::string tmp = path + ".tmp";  // written whole, then renamed: never a half-written copy
+        if (FILE* f = fopen(tmp.c_str(), "wb")) {
+            bool ok = fwrite(shared->data(), 1, shared->size(), f) == shared->size();
+            ok = fclose(f) == 0 && ok;
+            if (ok) rename(tmp.c_str(), path.c_str());
+            else remove(tmp.c_str());
+        }
+    };
+    if (g_files_worker) g_files_worker->submit(job);
+    else job();
+}
+App::App(Platform& p) : pf_(p) {
+    g_slow_image_log = bg_note;
+    g_files_worker = &files_;
+    g_image_cache_write = write_cached_image;
+}
 App::~App() {
     finish_job();
     worker_.wait();
     prep_.wait();
+    files_.wait();
+    g_files_worker = nullptr;
     flush_timing(pf_.data_dir());
 }
 
@@ -178,6 +200,12 @@ void App::init() {
     mkdir(dir.c_str(), 0755);
     col_path_ = dir + "/collection.anki2";
     media_dir_ = dir + "/collection.media";
+    // screen-sized copies of slow images, made as they're first shown
+    g_image_cache_dir = pf_.data_dir() + "/image-cache";
+    mkdir(g_image_cache_dir.c_str(), 0777);
+#ifdef ANKI3DS_SELFTEST
+    g_image_cache_min_ms = 0;  // the emulator is too quick to be slow: keep every image, to test the cache
+#endif
     settings_path_ = dir + "/settings.json";
     mkdir(media_dir_.c_str(), 0755);
     settings_.load(settings_path_);
@@ -245,6 +273,7 @@ void App::open_collection() {
 // ---------------------------------------------------------------- deck rows
 
 void App::build_rows() {
+    refresh_sync_state();
     rows_.clear();
     if (!eng()->is_open()) return;
     std::vector<std::string> collapsed_names;  // children of these are hidden
@@ -530,12 +559,7 @@ void App::sync_flow(bool automatic) {
                     configure_clock();
                 }
             }
-            char buf[64];
-            time_t now = (time_t)(pf_.local_clock_ms() / 1000);
-            struct tm tmv;
-            gmtime_r(&now, &tmv);
-            strftime(buf, sizeof buf, "%H:%M", &tmv);
-            status_ = std::string(r.kind == SyncOutcome::Synced ? "Synced" : "Already up to date") + " at " + buf;
+            status_.clear();  // the deck screen's sync line says when and what's left
             if (!r.message.empty()) show_message("Message from the sync server", r.message, Mode::Decks);
             else mode_ = Mode::Decks;
             build_rows();
@@ -681,6 +705,10 @@ void App::draw_header(Canvas& c, const std::string& title, const std::string& ri
     if (!right.empty()) text(c, fonts_, c.width() - 18 - text_w(fonts_, right, 13), 5, right, 13, t.dim);
 }
 
+void App::refresh_sync_state() {
+    if (engine_ && engine_->is_open()) sync_state_ = eng()->sync_state();
+}
+
 void App::draw_decks() {
     const Theme& t = theme(settings_.night);
     top.resize(400, 240, t.bg);
@@ -735,6 +763,37 @@ void App::draw_decks() {
             text(bottom, fonts_, 12, y + 20, fit(fonts_, "Preset: " + preset_name_, 12, 296), 12, t.dim);
     }
     if (!status_.empty()) text(bottom, fonts_, 12, 128, fit(fonts_, status_, 12, 296), 12, t.dim);
+    {
+        // when this collection last synced, and what's waiting to go
+        const SyncState& st = sync_state_;
+        std::string line;
+        if (!st.last_sync_ms) {
+            line = "Not synced yet";
+        } else {
+            int32_t west = settings_.minutes_west.value_or(0);
+            time_t local = (time_t)((st.last_sync_ms - (int64_t)west * 60000) / 1000);
+            time_t now = (time_t)(pf_.local_clock_ms() / 1000);
+            struct tm a, b;
+            gmtime_r(&local, &a);
+            gmtime_r(&now, &b);
+            char when[32];
+            if (a.tm_yday == b.tm_yday && a.tm_year == b.tm_year) strftime(when, sizeof when, "%H:%M", &a);
+            else if (now - local < 6 * 86400) strftime(when, sizeof when, "%a %H:%M", &a);
+            else strftime(when, sizeof when, "%d %b", &a);
+            line = std::string("Synced ") + when;
+        }
+        uint32_t col = t.dim;
+        if (st.reviews > 0) {
+            line += "  ·  " + std::to_string(st.reviews) + (st.reviews == 1 ? " review" : " reviews") + " to sync";
+            col = t.learn_c;
+        } else if (st.changed) {
+            line += "  ·  changes to sync";
+            col = t.learn_c;
+        } else if (st.last_sync_ms) {
+            line += "  ·  up to date";
+        }
+        text(bottom, fonts_, 12, 110, fit(fonts_, line, 12, 296), 12, col, FACE_SANS_BOLD);
+    }
     button(bottom, fonts_, {{10, 150, 145, 44}, "Study", "", "A"}, settings_.night);
     button(bottom, fonts_, {{165, 150, 145, 44}, "Sync", "", "X", t.good}, settings_.night);
     button(bottom, fonts_, {{10, 200, 145, 32}, "Get images", "", "Y", t.hard}, settings_.night);
@@ -1393,8 +1452,12 @@ void App::run_action(const std::string& a) {
         dirty = true;
     } else if (a == "bury") {
         card_action(Op::BuryCard);
+    } else if (a == "bury_note") {
+        card_action(Op::BuryNote);
     } else if (a == "suspend") {
         card_action(Op::SuspendCard);
+    } else if (a == "suspend_note") {
+        card_action(Op::SuspendNote);
     } else if (a == "mark") {
         card_action(Op::ToggleMark);
     } else if (a.rfind("flag:", 0) == 0) {
@@ -1427,7 +1490,7 @@ std::string App::button_hints() const {
             continue;
         }
         if (std::string(b) == "R" && a == "page_down" && action_for("L") == "page_up") continue;
-        add(std::string(b) + " " + action_short_label(a));
+        add(std::string(b) + " " + action_short_label(a) + (settings_.ring_button == b ? "/ring" : ""));
     }
     if (l != "none" || r != "none") {
         if (l.rfind("key:", 0) == 0 && r.rfind("key:", 0) == 0)
@@ -1444,6 +1507,7 @@ void App::open_buttons(int64_t mid, Mode ret) {
     btn_mid_ = mid;
     btn_return_ = ret;
     btn_sel_ = 0;
+    btn_scroll_ = 0;
     menu_open_ = false;
     mode_ = Mode::Buttons;
     dirty = true;
@@ -1453,26 +1517,40 @@ void App::on_buttons(const Input& in) {
     const auto& btns = assignable_buttons();
     std::string key = std::to_string(btn_mid_);
     bool own = btn_mid_ && settings_.nt_buttons.count(key);
-    int rows = (int)btns.size() + (btn_mid_ ? 1 : 0);  // last row: back to the shared set
+    // rows: [which button opens the ring (shared set only)], the buttons and ring slots, [back to the shared set]
+    int first = btn_mid_ ? 0 : 1;
+    int rows = first + (int)btns.size() + (btn_mid_ ? 1 : 0);
     if (in.down & K_DOWN) btn_sel_ = (btn_sel_ + 1) % rows;
     if (in.down & K_UP) btn_sel_ = (btn_sel_ + rows - 1) % rows;
+    if (in.down & (K_DOWN | K_UP)) dirty = true;
     if (in.down & (K_B | K_START | K_SELECT)) {
         settings_.save(settings_path_);
         mode_ = btn_return_;
         dirty = true;
         return;
     }
-    if (btn_sel_ == (int)btns.size()) {
+    int delta = (in.down & K_RIGHT) ? 1 : (in.down & K_LEFT) ? -1 : (in.down & K_R) ? 10 : (in.down & K_L) ? -10 : 0;
+    if (!btn_mid_ && btn_sel_ == 0) {
+        if (!delta) return;
+        const auto& c = ring_button_choices();
+        int i = 0;
+        for (int j = 0; j < (int)c.size(); j++)
+            if (c[j] == settings_.ring_button) i = j;
+        int n = (int)c.size();
+        settings_.ring_button = c[((i + (delta > 0 ? 1 : -1)) % n + n) % n];
+        settings_.save(settings_path_);
+        return;
+    }
+    if (btn_sel_ == first + (int)btns.size()) {
         if ((in.down & K_A) && own) {
             settings_.nt_buttons.erase(key);
             settings_.save(settings_path_);
         }
         return;
     }
-    int delta = (in.down & K_RIGHT) ? 1 : (in.down & K_LEFT) ? -1 : (in.down & K_R) ? 10 : (in.down & K_L) ? -10 : 0;
     if (!delta) return;
     const auto& acts = button_actions();
-    const char* id = btns[btn_sel_].id;
+    const char* id = btns[btn_sel_ - first].id;
     ButtonMap& target = btn_mid_ ? settings_.nt_buttons[key] : settings_.buttons;
     if (btn_mid_ && !own) {
         // start this note type's set from the shared one
@@ -1506,28 +1584,43 @@ void App::draw_buttons() {
         auto it = settings_.buttons.find(id);
         return it != settings_.buttons.end() ? it->second : default_buttons().at(id);
     };
-    for (int i = 0; i < (int)btns.size(); i++) {
-        int y = 34 + i * 28;
-        bool sel = i == btn_sel_;
-        if (sel) top.fill_round_rect(4, y, 392, 26, 6, t.accent);
+    int first = btn_mid_ ? 0 : 1;
+    int rows = first + (int)btns.size() + (btn_mid_ ? 1 : 0);
+    const int visible = 7, row_h = 28;
+    if (btn_sel_ < btn_scroll_) btn_scroll_ = btn_sel_;
+    if (btn_sel_ >= btn_scroll_ + visible) btn_scroll_ = btn_sel_ - visible + 1;
+    for (int r = btn_scroll_; r < rows && r < btn_scroll_ + visible; r++) {
+        int y = 34 + (r - btn_scroll_) * row_h;
+        bool sel = r == btn_sel_;
+        if (sel) top.fill_round_rect(14, y, 372, 26, 6, t.accent);
         uint32_t tc = sel ? t.accent_text : t.text;
-        text(top, fonts_, 16, (float)y + 5, btns[i].label, 15, tc, FACE_SANS_BOLD);
-        std::string v = "‹ " + action_label(effective(btns[i].id)) + " ›";
-        text(top, fonts_, 386 - text_w(fonts_, v, 14), (float)y + 5, v, 14, tc);
+        if (!btn_mid_ && r == 0) {
+            text(top, fonts_, 26, (float)y + 5, "Hold for the ring", 15, tc, FACE_SANS_BOLD);
+            std::string v = "‹ " + (settings_.ring_button == "none" ? std::string("Off") : settings_.ring_button) + " ›";
+            text(top, fonts_, 374 - text_w(fonts_, v, 14), (float)y + 5, v, 14, tc);
+            continue;
+        }
+        if (r == first + (int)btns.size()) {
+            std::string label = own ? "Use the set for all note types (A)" : "Using the set for all note types";
+            text(top, fonts_, 26, (float)y + 5, label, 14, sel ? t.accent_text : t.dim);
+            continue;
+        }
+        const auto& b = btns[r - first];
+        text(top, fonts_, 26, (float)y + 5, b.label, 15, tc, FACE_SANS_BOLD);
+        std::string v = "‹ " + action_label(effective(b.id)) + " ›";
+        text(top, fonts_, 374 - text_w(fonts_, v, 14), (float)y + 5, v, 14, tc);
     }
-    if (btn_mid_) {
-        int y = 34 + (int)btns.size() * 28;
-        bool sel = btn_sel_ == (int)btns.size();
-        if (sel) top.fill_round_rect(4, y, 392, 26, 6, t.accent);
-        std::string label = own ? "Use the set for all note types (A)" : "Using the set for all note types";
-        text(top, fonts_, 16, (float)y + 5, label, 14, sel ? t.accent_text : t.dim);
+    if (rows > visible) {
+        int bar_h = row_h * visible * visible / rows;
+        int bar_y = 34 + (row_h * visible - bar_h) * btn_scroll_ / std::max(1, rows - visible);
+        top.fill_round_rect(389, bar_y, 3, bar_h, 1, t.border);
     }
     bottom.resize(320, 240, t.bg);
     std::string help =
-        !btn_mid_ ? "What these buttons do while reviewing. ◀ ▶ change, L/R jump 10. \"Card key\" sends that keyboard key "
-                    "to the card, for decks with their own shortcuts (Malleus: N reveals the next cloze on the front and "
-                    "the next resource on the back; AnKing: C shows tags). Each note type can have its own set: open "
-                    "More > Buttons while reviewing."
+        !btn_mid_ ? "What these buttons do while reviewing. ◀ ▶ change, L/R jump 10. The ring: hold its button, push "
+                    "the circle pad towards an action and let go (a quick tap still does the button's own job). "
+                    "\"Card key\" sends that key to the card, for decks with their own shortcuts (Malleus: N reveals "
+                    "the next cloze). Each note type can have its own set: More > Buttons while reviewing."
                   : own ? "These apply only to this note type. Changing one here doesn't affect other decks."
                         : "Change any button to give this note type its own set, starting from the set for all note "
                           "types.";
@@ -1594,6 +1687,84 @@ void App::draw_menu() {
     button(bottom, fonts_, {{216, 194, 96, 40}, "Close", "", "", t.hard}, settings_.night);
 }
 
+// ---------------------------------------------------------------- the ring
+
+uint32_t App::ring_key() const {
+    for (auto& b : assignable_buttons())
+        if (b.key && settings_.ring_button == b.id) return b.key;
+    return 0;
+}
+
+// Hold the ring button: after a quarter of a second the ring of eight actions
+// appears on the bottom screen; push the circle pad towards one and let go of
+// the button to do it (let go with the pad centred to cancel). A short tap
+// does the button's usual action.
+bool App::on_ring(const Input& in) {
+    uint32_t key = ring_key();
+    if (!key) return false;
+    if (in.down & key) {
+        ring_pending_ = true;
+        ring_press_ms_ = pf_.local_clock_ms();
+        ring_frames_ = 0;
+        ring_sel_ = -1;
+    }
+    if (!ring_pending_) return false;
+    if (in.held & key) {
+        ring_frames_++;
+        if (!ring_open_ && (pf_.local_clock_ms() - ring_press_ms_ >= 250 || ring_frames_ >= 15)) {
+            ring_open_ = true;
+            dirty = true;
+        }
+        if (!ring_open_) return false;  // still could be a tap: other buttons work meanwhile
+        int sel = -1;
+        int dx = in.stick_x, dy = in.stick_y;
+        if (dx * dx + dy * dy > 60 * 60) {
+            // 0 = up, clockwise in eighths
+            double a = std::atan2((double)dx, (double)dy);  // 0 up, +pi/2 right
+            sel = ((int)std::lround(a / (M_PI / 4)) + 8) % 8;
+        }
+        if (sel != ring_sel_) {
+            ring_sel_ = sel;
+            dirty = true;
+        }
+        return true;  // the ring has the controls
+    }
+    // let go
+    ring_pending_ = false;
+    if (ring_open_) {
+        ring_open_ = false;
+        dirty = true;
+        int sel = ring_sel_;
+        ring_sel_ = -1;
+        if (sel >= 0) run_action(action_for(RING_IDS[sel]));
+        return true;
+    }
+    for (auto& b : assignable_buttons())
+        if (b.key == key) run_action(action_for(b.id));  // a tap
+    return true;
+}
+
+void App::draw_ring() {
+    const Theme& t = theme(settings_.night);
+    // dim the bottom screen, then the eight actions around a centre
+    for (int y = 0; y < 240; y++)
+        for (int x = 0; x < 320; x++) bottom.blend(x, y, rgba(0, 0, 0), 185);
+    const int cx = 160, cy = 120, r = 84;
+    bottom.fill_circle(cx, cy, 22, t.panel);
+    text_centered(bottom, fonts_, {cx - 40, cy - 9, 80, 18}, ring_sel_ < 0 ? "cancel" : "let go", 11, t.dim);
+    for (int i = 0; i < 8; i++) {
+        double a = i * M_PI / 4;
+        int x = cx + (int)std::lround(std::sin(a) * r), y = cy - (int)std::lround(std::cos(a) * r);
+        std::string label = action_short_label(action_for(RING_IDS[i]));
+        if (label.empty()) label = "—";
+        bool sel = i == ring_sel_;
+        int w = std::max(56, (int)text_w(fonts_, label, 12) + 16);
+        bottom.fill_round_rect(x - w / 2, y - 14, w, 28, 12, sel ? t.accent : t.panel);
+        text_centered(bottom, fonts_, {x - w / 2, y - 8, w, 16}, label, 12, sel ? t.accent_text : t.text,
+                      sel ? FACE_SANS_BOLD : FACE_SANS);
+    }
+}
+
 void App::on_review(const Input& in) {
     if (zoom_open_) {
         on_zoom(in);
@@ -1635,11 +1806,12 @@ void App::on_review(const Input& in) {
             pen_x_ = pen_y_ = -1;
         }
     }
-    // scrolling
+    if (on_ring(in)) return;
+    // scrolling (not while the ring is open: the circle pad is choosing)
     int step = 0;
     if (in.held & K_DOWN) step += 6;
     if (in.held & K_UP) step -= 6;
-    step += in.scroll;
+    if (!ring_open_) step += in.scroll;
     if (step) {
         int ns = std::clamp(scroll_ + step, 0, max_scroll());
         if (ns != scroll_) {
@@ -1669,9 +1841,11 @@ void App::on_review(const Input& in) {
         run_action("extra");
         return;
     }
-    // L, R, ZL, ZR, ◀, ▶: whatever they're assigned to (Settings > Buttons)
+    // L, R, ZL, ZR, ◀, ▶: whatever they're assigned to (Settings > Buttons);
+    // the ring button's own action runs on a short tap (on_ring)
+    uint32_t ring = ring_key();
     for (auto& b : assignable_buttons())
-        if (in.down & b.key) {
+        if ((in.down & b.key) && b.key != ring) {
             run_action(action_for(b.id));
             return;
         }
@@ -1941,7 +2115,10 @@ void App::draw() {
     switch (mode_) {
         case Mode::Setup: draw_setup(); break;
         case Mode::Decks: draw_decks(); break;
-        case Mode::Review: draw_review(); break;
+        case Mode::Review:
+            draw_review();
+            if (ring_open_) draw_ring();
+            break;
         case Mode::Done: draw_done(); break;
         case Mode::Settings: draw_settings(); break;
         case Mode::Buttons: draw_buttons(); break;

@@ -176,6 +176,15 @@ public:
         return r.contains("names") ? r["names"].get<std::vector<std::string>>() : std::vector<std::string>{};
     }
     int unsynced_reviews() override { return call("unsynced_reviews").value("count", 0); }
+    SyncState sync_state() override {
+        SyncState st;
+        json r = call("sync_state");
+        if (r.contains("error")) return st;
+        st.last_sync_ms = r.value("last_sync", (int64_t)0);
+        st.changed = r.value("changed", false);
+        st.reviews = r.value("reviews", 0);
+        return st;
+    }
     std::string io_stats() override {
         json r = call("io_stats");
         if (r.contains("error")) return "";

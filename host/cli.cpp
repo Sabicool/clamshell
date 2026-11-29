@@ -291,6 +291,10 @@ int main(int argc, char** argv) {
 #ifndef ANKI3DS_NO_TEMPLATE
     if (cmd == "shot") {
         if (argc < 5) return usage();
+        if (const char* dir = getenv("ANKI3DS_IMAGE_CACHE")) {  // test the image cache: keep every image
+            g_image_cache_dir = dir;
+            g_image_cache_min_ms = 0;
+        }
         auto card = col.get_card(std::stoll(argv[3]));
         if (!card) { fprintf(stderr, "no such card\n"); return 1; }
         RenderedCard r = render_card(col, *card);

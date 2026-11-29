@@ -106,14 +106,19 @@ int main(int argc, char** argv) {
             if (!app.frame(in)) break;
             app.frame(idle);
         } else if (cmd == "hold") {
+            // hold <key> <frames> [stick x] [stick y]: press, hold (circle pad there), let go
             std::string k;
-            int n = 1;
-            ss >> k >> n;
+            int n = 1, sx = 0, sy = 0;
+            ss >> k >> n >> sx >> sy;
             for (int i = 0; i < n; i++) {
                 Input in;
                 in.held = keys.count(k) ? keys.at(k) : 0;
+                if (i == 0) in.down = in.held;
+                in.stick_x = sx;
+                in.stick_y = sy;
                 app.frame(in);
             }
+            app.frame(Input{});  // let go
         } else if (cmd == "touch") {
             Input in;
             ss >> in.tx >> in.ty;
@@ -162,6 +167,22 @@ int main(int argc, char** argv) {
             app.frame(idle);
             save_shot(app, std::string(argv[3]) + "/" + name + ".png");
             fprintf(stderr, "[sim] shot %s\n", name.c_str());
+        } else if (cmd == "holdshot") {
+            // holdshot <key> <frames> <stick x> <stick y> <name>: a screenshot while still holding, then let go
+            std::string k, name;
+            int n = 1, sx = 0, sy = 0;
+            ss >> k >> n >> sx >> sy >> name;
+            Input in;
+            in.held = keys.count(k) ? keys.at(k) : 0;
+            in.stick_x = sx;
+            in.stick_y = sy;
+            for (int i = 0; i < n; i++) {
+                in.down = i == 0 ? in.held : 0;
+                app.frame(in);
+            }
+            save_shot(app, std::string(argv[3]) + "/" + name + ".png");
+            fprintf(stderr, "[sim] shot %s\n", name.c_str());
+            app.frame(Input{});
         }
     }
     return 0;

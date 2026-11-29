@@ -25,6 +25,11 @@ std::string action_label(const std::string& action);        // "Card key N"
 std::string action_short_label(const std::string& action);  // "N", for hints
 
 using ButtonMap = std::map<std::string, std::string>;  // button id -> action id
+
+// The ring's eight slots, clockwise from up (ids in assignable_buttons()).
+extern const char* const RING_IDS[8];
+// Which button opens the ring when held: "ZR", "ZL", "L", "R" or "none".
+const std::vector<std::string>& ring_button_choices();
 const ButtonMap& default_buttons();
 
 }  // namespace anki

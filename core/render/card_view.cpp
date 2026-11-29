@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <strings.h>
+#include <sys/stat.h>
 #include <unordered_map>
 #include <vector>
 
@@ -414,11 +415,189 @@ std::shared_ptr<Image> decode_file(const std::string& path, const std::string& n
 
 }  // namespace
 
+// ---------------------------------------------------------------- image cache
+// Images that are slow to load (big PNGs and WebPs: seconds on a 3DS) are
+// kept as screen-sized copies in g_image_cache_dir, in QOI, a simple lossless
+// format that decodes quickly. The originals and the collection are untouched:
+// the copies only ever exist on this device. Each copy records the original's
+// size, so a replaced image is loaded afresh.
+
+std::string g_image_cache_dir;
+double g_image_cache_min_ms = 300;
+void (*g_image_cache_write)(const std::string& path, std::vector<uint8_t> data) = nullptr;
+
+namespace {
+
+const char CACHE_MAGIC[4] = {'C', 'L', 'I', '1'};
+
+uint64_t fnv1a(const std::string& s) {
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : s) h = (h ^ c) * 1099511628211ull;
+    return h;
+}
+
+void put32(std::vector<uint8_t>& o, uint32_t v) {
+    for (int i = 3; i >= 0; i--) o.push_back((uint8_t)(v >> (i * 8)));
+}
+uint32_t get32(const uint8_t* p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+
+// QOI (https://qoiformat.org), RGBA; preceded by our magic and the original's size
+std::vector<uint8_t> qoi_encode(const Image& img, uint64_t source_size) {
+    std::vector<uint8_t> o;
+    o.reserve(img.px.size() * 2 + 64);
+    o.insert(o.end(), CACHE_MAGIC, CACHE_MAGIC + 4);
+    put32(o, (uint32_t)(source_size >> 32));
+    put32(o, (uint32_t)source_size);
+    o.insert(o.end(), {'q', 'o', 'i', 'f'});
+    put32(o, (uint32_t)img.w);
+    put32(o, (uint32_t)img.h);
+    o.push_back(4);
+    o.push_back(0);
+    uint8_t index[64][4] = {};
+    uint8_t pr = 0, pg = 0, pb = 0, pa = 255;
+    int run = 0;
+    size_t n = img.px.size();
+    for (size_t i = 0; i < n; i++) {
+        uint32_t p = img.px[i];
+        uint8_t a = p >> 24, r = p >> 16, g = p >> 8, b = p;
+        if (r == pr && g == pg && b == pb && a == pa) {
+            if (++run == 62 || i == n - 1) {
+                o.push_back(0xC0 | (run - 1));
+                run = 0;
+            }
+            continue;
+        }
+        if (run) {
+            o.push_back(0xC0 | (run - 1));
+            run = 0;
+        }
+        int h = (r * 3 + g * 5 + b * 7 + a * 11) % 64;
+        if (index[h][0] == r && index[h][1] == g && index[h][2] == b && index[h][3] == a) {
+            o.push_back((uint8_t)h);
+        } else {
+            index[h][0] = r, index[h][1] = g, index[h][2] = b, index[h][3] = a;
+            if (a == pa) {
+                int8_t dr = (int8_t)(r - pr), dg = (int8_t)(g - pg), db = (int8_t)(b - pb);
+                int8_t dr_dg = (int8_t)(dr - dg), db_dg = (int8_t)(db - dg);
+                if (dr > -3 && dr < 2 && dg > -3 && dg < 2 && db > -3 && db < 2) {
+                    o.push_back(0x40 | (dr + 2) << 4 | (dg + 2) << 2 | (db + 2));
+                } else if (dr_dg > -9 && dr_dg < 8 && dg > -33 && dg < 32 && db_dg > -9 && db_dg < 8) {
+                    o.push_back(0x80 | (dg + 32));
+                    o.push_back((dr_dg + 8) << 4 | (db_dg + 8));
+                } else {
+                    o.insert(o.end(), {0xFE, r, g, b});
+                }
+            } else {
+                o.insert(o.end(), {0xFF, r, g, b, a});
+            }
+        }
+        pr = r, pg = g, pb = b, pa = a;
+    }
+    o.insert(o.end(), {0, 0, 0, 0, 0, 0, 0, 1});
+    return o;
+}
+
+std::shared_ptr<Image> qoi_decode(const std::vector<uint8_t>& d, uint64_t source_size) {
+    const size_t head = 12 + 14;
+    if (d.size() < head + 8 || memcmp(d.data(), CACHE_MAGIC, 4) != 0 || memcmp(d.data() + 12, "qoif", 4) != 0)
+        return nullptr;
+    uint64_t size = (uint64_t)get32(d.data() + 4) << 32 | get32(d.data() + 8);
+    if (size != source_size) return nullptr;  // the original changed
+    int w = (int)get32(d.data() + 16), h = (int)get32(d.data() + 20);
+    if (w <= 0 || h <= 0 || w > MAX_IMAGE_W || h > MAX_IMAGE_H) return nullptr;
+    auto img = std::make_shared<Image>();
+    img->w = w;
+    img->h = h;
+    img->px.resize((size_t)w * h);
+    uint8_t index[64][4] = {};
+    uint8_t r = 0, g = 0, b = 0, a = 255;
+    size_t p = head, end = d.size() - 8;
+    int run = 0;
+    for (size_t i = 0; i < img->px.size(); i++) {
+        if (run) {
+            run--;
+        } else if (p < end) {
+            uint8_t b1 = d[p++];
+            if (b1 == 0xFE) {
+                if (p + 3 > end) return nullptr;
+                r = d[p++], g = d[p++], b = d[p++];
+            } else if (b1 == 0xFF) {
+                if (p + 4 > end) return nullptr;
+                r = d[p++], g = d[p++], b = d[p++], a = d[p++];
+            } else if ((b1 & 0xC0) == 0x00) {
+                r = index[b1][0], g = index[b1][1], b = index[b1][2], a = index[b1][3];
+            } else if ((b1 & 0xC0) == 0x40) {
+                r += ((b1 >> 4) & 3) - 2;
+                g += ((b1 >> 2) & 3) - 2;
+                b += (b1 & 3) - 2;
+            } else if ((b1 & 0xC0) == 0x80) {
+                if (p + 1 > end) return nullptr;
+                uint8_t b2 = d[p++];
+                int vg = (b1 & 0x3F) - 32;
+                r += vg - 8 + ((b2 >> 4) & 15);
+                g += vg;
+                b += vg - 8 + (b2 & 15);
+            } else {
+                run = b1 & 0x3F;
+            }
+            int hsh = (r * 3 + g * 5 + b * 7 + a * 11) % 64;
+            index[hsh][0] = r, index[hsh][1] = g, index[hsh][2] = b, index[hsh][3] = a;
+        } else {
+            return nullptr;  // truncated
+        }
+        img->px[i] = rgba(r, g, b, a);
+    }
+    return img;
+}
+
+std::vector<uint8_t> read_all(const std::string& path) {
+    std::vector<uint8_t> buf;
+    if (FILE* f = fopen(path.c_str(), "rb")) {
+        fseek(f, 0, SEEK_END);
+        long sz = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (sz > 0 && sz < 16 * 1024 * 1024) {
+            buf.resize((size_t)sz);
+            if (fread(buf.data(), 1, buf.size(), f) != buf.size()) buf.clear();
+        }
+        fclose(f);
+    }
+    return buf;
+}
+
+long file_size(const std::string& path) {
+    struct stat st;
+    return stat(path.c_str(), &st) == 0 ? (long)st.st_size : -1;
+}
+
+}  // namespace
+
 std::shared_ptr<Image> load_media_image(const std::string& media_dir, const std::string& name) {
     std::string key = media_dir + "/" + name;
     bool known = false;
     auto img = g_images.find(key, known);
     if (known) return img;
+    // a screen-sized copy saved earlier?
+    std::string cached;
+    long source = -1;
+    if (!g_image_cache_dir.empty() && media_dir != "" && name.rfind("clamshell-emoji", 0) != 0) {
+        char hex[24];
+        snprintf(hex, sizeof hex, "%016llx", (unsigned long long)fnv1a(name));
+        cached = g_image_cache_dir + "/" + hex + ".qoi";
+        source = file_size(key);
+        if (source >= 0) {
+            try {
+                std::vector<uint8_t> data = read_all(cached);
+                if (!data.empty()) img = qoi_decode(data, (uint64_t)source);
+            } catch (const std::bad_alloc&) {
+                img = nullptr;
+            }
+            if (img) {
+                g_images.put(key, img);
+                return img;
+            }
+        }
+    }
     auto t0 = std::chrono::steady_clock::now();
     try {
         img = decode_file(key, name);
@@ -426,6 +605,19 @@ std::shared_ptr<Image> load_media_image(const std::string& media_dir, const std:
         img = nullptr;  // not enough memory for this one: show the card without it
     }
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    // slow to load: keep a screen-sized copy for next time (written in the background)
+    if (img && ms >= g_image_cache_min_ms && !cached.empty() && source >= 0) {
+        try {
+            std::vector<uint8_t> data = qoi_encode(*img, (uint64_t)source);
+            if (g_image_cache_write) {
+                g_image_cache_write(cached, std::move(data));
+            } else if (FILE* f = fopen(cached.c_str(), "wb")) {
+                fwrite(data.data(), 1, data.size(), f);
+                fclose(f);
+            }
+        } catch (const std::bad_alloc&) {
+        }
+    }
     if (ms > 300 && g_slow_image_log) {
         long bytes = 0;
         if (FILE* f = fopen(key.c_str(), "rb")) {

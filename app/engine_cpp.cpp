@@ -203,6 +203,18 @@ public:
         return s.step() ? (int)s.i64(0) : 0;
     }
 
+    SyncState sync_state() override {
+        SyncState st;
+        if (!col_.is_open()) return st;
+        Stmt s(col_.db(), "select ls, mod from col");
+        if (s.step()) {
+            st.last_sync_ms = s.i64(0);
+            st.changed = s.i64(1) > s.i64(0);
+        }
+        st.reviews = unsynced_reviews();
+        return st;
+    }
+
     bool login(const std::string& endpoint, const std::string& user, const std::string& pass, std::string& hkey,
                std::string& endpoint_out, std::string& err) override {
         SyncClient client(endpoint);

@@ -187,6 +187,8 @@ public:
         in.ty = touch_down_ ? down_y_ : y_;
         in.scroll = scroll_;
         in.scroll_x = scroll_x_;
+        in.stick_x = stick_x_;
+        in.stick_y = stick_y_;
         down_ = repeat_ = 0;
         touch_down_ = false;
         LightLock_Unlock(&lock_);
@@ -247,6 +249,8 @@ private:
         }
         scroll_ = scroll;
         scroll_x_ = scroll_x;
+        stick_x_ = cp.dx;
+        stick_y_ = cp.dy;
         LightLock_Unlock(&lock_);
     }
     LightLock lock_;
@@ -254,7 +258,7 @@ private:
     volatile bool stop_ = false;
     u32 down_ = 0, repeat_ = 0, held_ = 0;
     bool touch_down_ = false;
-    int x_ = 0, y_ = 0, down_x_ = 0, down_y_ = 0, scroll_ = 0, scroll_x_ = 0;
+    int x_ = 0, y_ = 0, down_x_ = 0, down_y_ = 0, scroll_ = 0, scroll_x_ = 0, stick_x_ = 0, stick_y_ = 0;
 };
 #endif
 
@@ -373,14 +377,21 @@ int main() {
             app.frame(idle);
             show();
         } else if (cmd == "hold") {
-            std::string k = arg.substr(0, arg.find(' '));
-            int n = atoi(arg.substr(arg.find(' ') + 1).c_str());
+            // hold <key> <frames> [stick x] [stick y]: press, hold (circle pad there), let go
+            int n = 0, sx = 0, sy = 0;
+            char kb[16] = {0};
+            sscanf(arg.c_str(), "%15s %d %d %d", kb, &n, &sx, &sy);
             for (int i = 0; i < n; i++) {
                 Input in;
-                in.held = keyof(k);
+                in.held = keyof(kb);
+                if (i == 0) in.down = in.held;
+                in.stick_x = sx;
+                in.stick_y = sy;
                 app.frame(in);
                 show();
             }
+            app.frame(idle);  // let go
+            show();
         } else if (cmd == "touch") {
             Input in;
             sscanf(arg.c_str(), "%d %d", &in.tx, &in.ty);

@@ -3,6 +3,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "canvas.h"
 #include "fonts.h"
@@ -39,6 +40,11 @@ extern RenderTimes g_render_times;
 std::shared_ptr<Image> load_media_image(const std::string& media_dir, const std::string& name);
 // Decodes the images a card's HTML refers to, so showing it later is quick.
 void preload_media_images(const std::string& media_dir, const std::string& html);
+// Where screen-sized copies of slow images are kept ("" for none), and how they
+// are written (set by the app to write on a background thread; else at once).
+extern std::string g_image_cache_dir;
+extern double g_image_cache_min_ms;  // only images slower than this are kept (300)
+extern void (*g_image_cache_write)(const std::string& path, std::vector<uint8_t> data);
 // Called (from any thread) for each image that took over 300 ms to read and decode.
 extern void (*g_slow_image_log)(const char* line);
 // Whether a card's HTML has sections that "Show extra sections" (reveal_hidden) would open.

@@ -55,6 +55,8 @@ key B
 shot 08-after-again
 key SELECT
 shot 08b-after-undo
+key A
+holdshot ZR 20 110 110 08a-ring
 touch 280 19
 shot 08c-menu
 touch 160 121
