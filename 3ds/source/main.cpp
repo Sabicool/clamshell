@@ -254,6 +254,28 @@ private:
 };
 #endif
 
+// Big pixel buffers from libctru's linear heap (see canvas.h), which has tens
+// of megabytes free that nothing else here uses. libctru's linear allocator
+// takes no lock and cards are prepared on another thread, hence this one.
+static LightLock g_linear_lock;
+static void* linear_big_alloc(size_t bytes) {
+    LightLock_Lock(&g_linear_lock);
+    void* p = nullptr;
+    if (linearSpaceFree() > bytes + 4 * 1024 * 1024) p = linearMemAlign(bytes, 16);  // keep some for the system
+    LightLock_Unlock(&g_linear_lock);
+    return p;
+}
+static void linear_big_free(void* p) {
+    LightLock_Lock(&g_linear_lock);
+    linearFree(p);
+    LightLock_Unlock(&g_linear_lock);
+}
+static void use_linear_heap() {
+    LightLock_Init(&g_linear_lock);
+    g_big_alloc = linear_big_alloc;
+    g_big_free = linear_big_free;
+}
+
 // When something can't go on (Anki's backend panicking, memory running out, an
 // uncaught C++ exception), abort() is called. Left alone, that frees the heap
 // under libctru's own threads and the console shows a crash screen with no
@@ -294,7 +316,9 @@ extern "C" [[noreturn]] void __wrap_abort(void) { fatal("abort"); }
 // writes screenshots + selftest.log, then exits.
 int main() {
     osSetSpeedupEnable(true);
+    APT_SetAppCpuTimeLimit(80);
     gfxInitDefault();
+    use_linear_heap();
     romfsInit();
     psInit();
     acInit();
@@ -303,6 +327,13 @@ int main() {
     std::string dir = pf.data_dir();
     App app(pf);
     app.init();
+    {
+        char line[160];
+        snprintf(line, sizeof line, "start: heap %u MB, %u MB in use, linear %u MB free, workers on cores %d and %d",
+                 (unsigned)(__ctru_heap_size >> 20), (unsigned)(mallinfo().uordblks >> 20),
+                 (unsigned)(linearSpaceFree() >> 20), app.worker_core(), app.prep_core());
+        app.note(line);
+    }
     FILE* log = fopen((dir + "/selftest.log").c_str(), "w");
     auto logf = [&](const std::string& s) {
         if (log) { fprintf(log, "%s\n", s.c_str()); fflush(log); }
@@ -408,6 +439,8 @@ int main() {
 #else
 int main() {
     osSetSpeedupEnable(true);  // New 3DS: 804 MHz + extra cache
+    // let the app's background threads use core 1 (the system keeps the rest)
+    APT_SetAppCpuTimeLimit(80);
     svcGetThreadId(&g_main_thread, CUR_THREAD_HANDLE);
     std::set_terminate([] {
         const char* what = "uncaught exception";
@@ -424,6 +457,7 @@ int main() {
         fatal(what);
     });
     gfxInitDefault();
+    use_linear_heap();
     romfsInit();
     psInit();
     acInit();
@@ -435,6 +469,13 @@ int main() {
     App app(pf);
     g_app = &app;
     app.init();
+    {
+        char line[160];
+        snprintf(line, sizeof line, "start: heap %u MB, %u MB in use, linear %u MB free, workers on cores %d and %d",
+                 (unsigned)(__ctru_heap_size >> 20), (unsigned)(mallinfo().uordblks >> 20),
+                 (unsigned)(linearSpaceFree() >> 20), app.worker_core(), app.prep_core());
+        app.note(line);
+    }
     // closing the lid (sleep) or opening the HOME Menu pauses the answer timer
     static aptHookCookie apt_cookie;
     aptHook(

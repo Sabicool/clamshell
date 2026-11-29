@@ -22,23 +22,30 @@ struct Worker::Sys {
 struct Worker::Sys {};
 #endif
 
-Worker::Worker(size_t stack_bytes) {
+Worker::Worker(size_t stack_bytes, std::initializer_list<int> cores) {
 #ifdef __3DS__
     sys_ = new Sys;
     LightLock_Init(&sys_->lock);
     LightEvent_Init(&sys_->work, RESET_ONESHOT);
     // Anki's backend, SQLite and HTML layout need a deep stack. A lower
-    // priority than the interface thread, so drawing and input come first;
-    // the New 3DS's spare core (2) if it's available to the app, else the
-    // app's own core.
+    // priority than the interface thread, so drawing and input come first.
     s32 prio = 0x30;
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
     s32 mine = prio + 1 > 0x3F ? 0x3F : prio + 1;
-    Thread t = threadCreate(entry, this, stack_bytes, mine, 2, false);
-    if (!t) t = threadCreate(entry, this, stack_bytes, mine, -2, false);
+    // a core of its own if the system lets the app have one (core 2 on a New
+    // 3DS; core 1, where the app asks for time at start-up), else the app's own
+    Thread t = nullptr;
+    for (int c : cores) {
+        t = threadCreate(entry, this, stack_bytes, mine, c, false);
+        if (t) {
+            core_ = c;
+            break;
+        }
+    }
     thread_ = t;
 #else
     (void)stack_bytes;
+    (void)cores;
     thread_ = new std::thread(entry, this);
 #endif
     started_ = thread_ != nullptr;
@@ -86,7 +93,10 @@ void Worker::loop() {
         jobs_.pop_front();
         running_ = true;
         LightLock_Unlock(&sys_->lock);
-        job();
+        try {
+            job();
+        } catch (...) {  // jobs handle their own errors; never let one end the app
+        }
         LightLock_Lock(&sys_->lock);
         running_ = false;
         LightLock_Unlock(&sys_->lock);
@@ -130,7 +140,10 @@ void Worker::loop() {
         jobs_.pop_front();
         running_ = true;
         l.unlock();
-        job();
+        try {
+            job();
+        } catch (...) {
+        }
         l.lock();
         running_ = false;
         cv_.notify_all();

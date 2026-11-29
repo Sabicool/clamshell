@@ -8,7 +8,43 @@
 #include "stb/stb_image_write.h"
 #endif
 
+#include <cstdlib>
+#include <cstring>
+#include <new>
+
 namespace anki {
+
+void* (*g_big_alloc)(size_t) = nullptr;
+void (*g_big_free)(void*) = nullptr;
+
+// Each block starts with 16 bytes saying where it came from, so big_free
+// knows which allocator to return it to.
+namespace {
+const uint32_t FROM_HEAP = 0x48454150, FROM_BIG = 0x42494721;
+}
+
+void* big_alloc(size_t bytes) {
+    size_t total = bytes + 16;
+    uint32_t* p = nullptr;
+    uint32_t from = FROM_BIG;
+    // only big buffers: small ones would fragment the pool
+    if (g_big_alloc && bytes >= 64 * 1024) p = (uint32_t*)g_big_alloc(total);
+    if (!p) {
+        p = (uint32_t*)malloc(total);
+        from = FROM_HEAP;
+    }
+    if (!p) throw std::bad_alloc();
+    p[0] = from;
+    return (char*)p + 16;
+}
+
+void big_free(void* q) {
+    if (!q) return;
+    uint32_t* p = (uint32_t*)((char*)q - 16);
+    if (p[0] == FROM_BIG && g_big_free) g_big_free(p);
+    else free(p);
+}
+
 
 Rect Rect::intersect(const Rect& o) const {
     int nx = std::max(x, o.x), ny = std::max(y, o.y);

@@ -91,6 +91,9 @@ public:
     uint32_t draws = 0;  // goes up whenever top or bottom is redrawn: the platform copies them to the screens then
     // writes the timing log kept in memory (also when the app is about to crash)
     void flush_logs();
+    void note(const std::string& line);  // a line in timing.txt
+    int worker_core() const { return worker_.core(); }
+    int prep_core() const { return prep_.core(); }
     Mode mode() const { return mode_; }
     // Test hook for the simulator: select the first deck row whose name contains `needle`.
     bool debug_select(const std::string& needle);
@@ -103,11 +106,13 @@ private:
     // Answers are saved on worker_ while the next card is already showing.
     // Everything else reaches the collection through eng(), which first waits
     // for that and applies its result, so calls never overlap or reorder.
-    Worker worker_;
+    // the collection: core 1 (core 2 goes to prep_)
+    Worker worker_{1024 * 1024, {1, -2}};
     // Prepares cards ahead (decoding their images, the slowest part on a 3DS,
     // running their scripts, laying them out) on its own thread, so the
     // interface never waits and collection calls never queue behind it.
-    Worker prep_{4 * 1024 * 1024};  // HTML layout and card scripts recurse deeply
+    // HTML layout and card scripts recurse deeply; core 2 if the app has it, else the app's own core
+    Worker prep_{4 * 1024 * 1024, {2, -2}};
     struct AnswerJob {
         bool ok = false;
         std::string err, io;
@@ -196,11 +201,13 @@ private:
         std::unique_ptr<CardView> view;
         CardViewOptions opts;
         double ms = 0;
+        bool failed = false;
     };
     std::shared_ptr<AheadJob> ahead_;
     void start_answer_ahead();
     // before the main thread touches script_ or js_storage_ itself
     void settle_prep();
+    void write_logs_in_background();
     // drops prepared cards and decoded images: a sync or full download needs the memory
     void free_for_network();
     int unsynced_reviews_ = 0;  // shown before a full download replaces this copy

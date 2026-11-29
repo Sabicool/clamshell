@@ -16,13 +16,37 @@ struct Rect {
     bool contains(int px, int py) const { return px >= x && py >= y && px < right() && py < bottom(); }
 };
 
+// Big pixel buffers (card canvases, decoded images) can come from memory
+// other than the main heap: on the 3DS, libctru's linear heap, which has tens
+// of megabytes free that nothing else uses. The platform sets these at start;
+// left null, buffers use malloc.
+extern void* (*g_big_alloc)(size_t bytes);  // null if it has no room
+extern void (*g_big_free)(void* p);
+void* big_alloc(size_t bytes);  // never null; throws std::bad_alloc
+void big_free(void* p);
+
+template <class T>
+struct BigAllocator {
+    using value_type = T;
+    BigAllocator() = default;
+    template <class U>
+    BigAllocator(const BigAllocator<U>&) {}
+    T* allocate(size_t n) { return (T*)big_alloc(n * sizeof(T)); }
+    void deallocate(T* p, size_t) { big_free(p); }
+    template <class U>
+    bool operator==(const BigAllocator<U>&) const { return true; }
+    template <class U>
+    bool operator!=(const BigAllocator<U>&) const { return false; }
+};
+using PixelVec = std::vector<uint32_t, BigAllocator<uint32_t>>;
+
 inline uint32_t rgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255) {
     return ((uint32_t)a << 24) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
 }
 
 struct Image {
     int w = 0, h = 0;
-    std::vector<uint32_t> px;  // 0xAARRGGBB
+    PixelVec px;  // 0xAARRGGBB
 };
 
 class Canvas {
@@ -53,7 +77,7 @@ public:
 
 private:
     int w_ = 0, h_ = 0;
-    std::vector<uint32_t> px_;
+    PixelVec px_;
     std::vector<Rect> clips_;
 };
 

@@ -82,8 +82,48 @@ static std::string fmt_offset(int32_t minutes_west) {
 
 // ---------------------------------------------------------------- lifecycle
 
+// How long each step of studying takes, in timing.txt in the data folder:
+// written at once by self-test builds, otherwise kept in memory and written
+// a few kilobytes at a time (and when leaving a deck), to keep SD writes rare.
+static int64_t step_t_ = 0;
+static std::string timing_buf_;
+static void flush_timing(const std::string& dir) {
+    if (timing_buf_.empty()) return;
+    std::string path = dir + "/timing.txt";
+    FILE* f = fopen(path.c_str(), "ab");
+    if (f && ftell(f) > 256 * 1024) {
+        fclose(f);
+        f = fopen(path.c_str(), "wb");
+    }
+    if (f) {
+        fwrite(timing_buf_.data(), 1, timing_buf_.size(), f);
+        fclose(f);
+    }
+    timing_buf_.clear();
+}
+#define STEP_MARK() (step_t_ = pf_.local_clock_ms())
+#define STEP_NOTE(text)                                                         \
+    do {                                                                        \
+        timing_buf_ += "    ";                                                  \
+        timing_buf_ += (text);                                                  \
+        timing_buf_ += "\n";                                                    \
+    } while (0)
+#ifdef ANKI3DS_SELFTEST
+#define TIMING_FLUSH_AT 0
+#else
+#define TIMING_FLUSH_AT (64 * 1024)  // normally written from the worker: see App::frame
+#endif
+#define STEP_TIME(label)                                                          \
+    do {                                                                          \
+        int64_t now_ = pf_.local_clock_ms();                                      \
+        char line_[96];                                                           \
+        snprintf(line_, sizeof line_, "%s %lld ms\n", label, (long long)(now_ - step_t_)); \
+        timing_buf_ += line_;                                                     \
+        if (timing_buf_.size() > TIMING_FLUSH_AT) flush_timing(pf_.data_dir());   \
+        step_t_ = pf_.local_clock_ms();                                           \
+    } while (0)
+
 App::App(Platform& p) : pf_(p) {}
-void flush_timing(const std::string& dir);
 App::~App() {
     finish_job();
     worker_.wait();
@@ -92,6 +132,23 @@ App::~App() {
 }
 
 void App::flush_logs() { flush_timing(pf_.data_dir()); }
+
+void App::note(const std::string& line) { timing_buf_ += line + "\n"; }
+
+// A couple of kilobytes of timings at a time, written by the worker so the
+// SD card write never holds up the screen.
+void App::write_logs_in_background() {
+    if (timing_buf_.size() < 2048 || job_pending_) return;
+    std::string data;
+    data.swap(timing_buf_);
+    std::string path = pf_.data_dir() + "/timing.txt";
+    worker_.submit([path, data] {
+        if (FILE* f = fopen(path.c_str(), "ab")) {
+            fwrite(data.data(), 1, data.size(), f);
+            fclose(f);
+        }
+    });
+}
 
 void App::init() {
     std::string dir = pf_.data_dir();
@@ -213,6 +270,7 @@ bool App::frame(const Input& in) {
         apply_job();
     }
     // the next card, prepared in the background, as soon as it's ready
+    write_logs_in_background();
     if (mode_ == Mode::Review) {
         collect_prefetch();
         if (prefetch_due_ && !job_pending_) start_prefetch();
@@ -672,46 +730,6 @@ static const struct {
 } FLAGS[] = {{"red", 230, 60, 60},   {"orange", 245, 150, 40}, {"green", 60, 170, 80},  {"blue", 60, 120, 230},
              {"pink", 240, 110, 190}, {"turquoise", 40, 190, 190}, {"purple", 150, 90, 210}};
 
-// How long each step of studying takes, in timing.txt in the data folder:
-// written at once by self-test builds, otherwise kept in memory and written
-// a few kilobytes at a time (and when leaving a deck), to keep SD writes rare.
-static int64_t step_t_ = 0;
-static std::string timing_buf_;
-void flush_timing(const std::string& dir) {
-    if (timing_buf_.empty()) return;
-    std::string path = dir + "/timing.txt";
-    FILE* f = fopen(path.c_str(), "ab");
-    if (f && ftell(f) > 256 * 1024) {
-        fclose(f);
-        f = fopen(path.c_str(), "wb");
-    }
-    if (f) {
-        fwrite(timing_buf_.data(), 1, timing_buf_.size(), f);
-        fclose(f);
-    }
-    timing_buf_.clear();
-}
-#define STEP_MARK() (step_t_ = pf_.local_clock_ms())
-#define STEP_NOTE(text)                                                         \
-    do {                                                                        \
-        timing_buf_ += "    ";                                                  \
-        timing_buf_ += (text);                                                  \
-        timing_buf_ += "\n";                                                    \
-    } while (0)
-#ifdef ANKI3DS_SELFTEST
-#define TIMING_FLUSH_AT 0
-#else
-#define TIMING_FLUSH_AT 4096
-#endif
-#define STEP_TIME(label)                                                          \
-    do {                                                                          \
-        int64_t now_ = pf_.local_clock_ms();                                      \
-        char line_[96];                                                           \
-        snprintf(line_, sizeof line_, "%s %lld ms\n", label, (long long)(now_ - step_t_)); \
-        timing_buf_ += line_;                                                     \
-        if (timing_buf_.size() > TIMING_FLUSH_AT) flush_timing(pf_.data_dir());   \
-        step_t_ = pf_.local_clock_ms();                                           \
-    } while (0)
 
 void App::start_review(int64_t deck_id) {
     cancel_prefetch();
@@ -892,7 +910,11 @@ void App::start_prefetch() {
     bool scripts = settings_.run_scripts;
     std::string dir = media_dir_;
     worker_.submit([this, e, id, job, opt, scripts, dir] {
-        auto c = e->render(id);
+        std::optional<StudyCard> c;
+        try {
+            c = e->render(id);
+        } catch (const std::exception&) {
+        }
         if (!c) {
             job->done = true;
             return;
@@ -912,6 +934,7 @@ void App::submit_prep(std::shared_ptr<PrefetchJob> job, StudyCard c, CardViewOpt
                       std::string dir) {
     prep_.submit([this, job, c, opt, scripts, dir] {
         int64_t t0 = pf_.local_clock_ms();
+        try {
         preload_media_images(dir, c.question + c.answer);
         auto p = std::make_unique<Prefetch>();
         p->card_id = c.id;
@@ -929,6 +952,9 @@ void App::submit_prep(std::shared_ptr<PrefetchJob> job, StudyCard c, CardViewOpt
         p->view = std::make_unique<CardView>(fonts_);
         p->view->render(p->html, p->rendered.css, p->rendered.ord, opt);
         job->result = std::move(p);
+        } catch (const std::exception&) {
+            job->result.reset();  // out of memory: the card is prepared when it comes up instead
+        }
         job->ms = (double)(pf_.local_clock_ms() - t0);
         job->done = true;
     });
@@ -947,10 +973,15 @@ void App::start_answer_ahead() {
     int ord = rendered_.ord;
     prep_.submit([this, a, sc, answer, css, ord, dir] {
         int64_t t0 = pf_.local_clock_ms();
-        preload_media_images(dir, answer);
-        a->html = sc ? sc->show_answer(answer) : answer;
-        a->view = std::make_unique<CardView>(fonts_);
-        a->view->render(a->html, css, ord, a->opts);
+        try {
+            preload_media_images(dir, answer);
+            a->html = sc ? sc->show_answer(answer) : answer;
+            a->view = std::make_unique<CardView>(fonts_);
+            a->view->render(a->html, css, ord, a->opts);
+        } catch (const std::exception&) {
+            a->view.reset();  // out of memory: shown the usual way instead
+            a->failed = true;
+        }
         a->ms = (double)(pf_.local_clock_ms() - t0);
         a->done = true;
     });
@@ -960,6 +991,11 @@ void App::show_answer() {
     STEP_MARK();
     answer_shown_ = true;
     auto a = std::move(ahead_);
+    if (a && !a->done) {
+        prep_.wait_until([&] { return a->done.load(); });
+        STEP_TIME("answer: waited for it");
+    }
+    if (a && (a->failed || !a->done)) a.reset();
     if (a) {
         if (!a->done) {
             prep_.wait_until([&] { return a->done.load(); });
@@ -1036,13 +1072,18 @@ void App::answer(Rating r) {
     Platform* pf = &pf_;
     worker_.submit([this, e, pf, rating, millis, shown] {
         AnswerJob& j = job_;  // the worker's alone until job_done_
-        j.ok = e->answer(rating, millis, j.err);
-        j.saved_ms = pf->local_clock_ms();
-        if (j.ok) {
-            j.card = e->next(j.counts, j.next_id, j.err, shown);
-            j.can_undo = e->can_undo();
-            if (j.card && j.card->id == shown && j.next_id) j.next_render = e->render(j.next_id);
-            j.io = e->io_stats();
+        try {
+            j.ok = e->answer(rating, millis, j.err);
+            j.saved_ms = pf->local_clock_ms();
+            if (j.ok) {
+                j.card = e->next(j.counts, j.next_id, j.err, shown);
+                j.can_undo = e->can_undo();
+                // (the card after is rendered as a job of its own, so the next rating needn't wait for it)
+                j.io = e->io_stats();
+            }
+        } catch (const std::exception& x) {
+            j.ok = false;
+            j.err = std::string("ran out of memory (") + x.what() + ")";
         }
         job_done_ = true;
     });

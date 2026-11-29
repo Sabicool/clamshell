@@ -427,7 +427,7 @@ std::string CardScript::run(const std::string& body_html, std::map<std::string, 
     m.dom.parse("<div id=\"qa\">" + body_html + "</div>");
     m.dom.html()->set_attr("class", "mobile");
     m.rt = JS_NewRuntime();
-    JS_SetMemoryLimit(m.rt, 24 * 1024 * 1024);
+    JS_SetMemoryLimit(m.rt, 12 * 1024 * 1024);  // two or three scripts are alive at once on a 3DS
     JS_SetMaxStackSize(m.rt, 256 * 1024);
     m.ctx = JS_NewContext(m.rt);
     ctx_ = m.ctx;

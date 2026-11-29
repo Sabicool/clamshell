@@ -278,7 +278,7 @@ public:
     }
 
 private:
-    static constexpr size_t LIMIT = 12u * 1024 * 1024;
+    static constexpr size_t LIMIT = 6u * 1024 * 1024;  // the 3DS has ~75 MB in all
     struct Entry {
         std::shared_ptr<Image> img;  // null: the file is missing or unreadable
         std::list<std::string>::iterator pos;
@@ -294,13 +294,21 @@ ImageCache g_images;
 // Images wider than this are scaled down when decoded: the 3DS screen is 400
 // pixels wide, and the magnifier needs some detail to spare.
 const int MAX_IMAGE_W = 800;
+const int MAX_IMAGE_H = 2400;
+// Images bigger than this aren't decoded at all (PNG and JPEG decode at full
+// size first): 4 million pixels is 16 MB while decoding.
+const int64_t MAX_SOURCE_PIXELS = 4000000;
+
+// the size to keep an image at: within MAX_IMAGE_W x MAX_IMAGE_H, never larger
+void fit(int w, int h, int& tw, int& th) {
+    double scale = std::min({1.0, (double)MAX_IMAGE_W / w, (double)MAX_IMAGE_H / h});
+    tw = std::max(1, (int)(w * scale));
+    th = std::max(1, (int)(h * scale));
+}
 
 std::shared_ptr<Image> to_image(const unsigned char* data, int w, int h) {
-    int tw = w, th = h;
-    if (w > MAX_IMAGE_W) {
-        tw = MAX_IMAGE_W;
-        th = std::max(1, (int)((int64_t)h * MAX_IMAGE_W / w));
-    }
+    int tw, th;
+    fit(w, h, tw, th);
     auto img = std::make_shared<Image>();
     img->w = tw;
     img->h = th;
@@ -323,6 +331,7 @@ std::shared_ptr<Image> decode_webp(const std::vector<uint8_t>& buf) {
     int w = cfg.input.width, h = cfg.input.height;
     if (w <= 0 || h <= 0) return nullptr;
     if (cfg.input.has_animation) {
+        if ((int64_t)w * h > MAX_SOURCE_PIXELS) return nullptr;
         // animated WebP: show the first frame
         std::shared_ptr<Image> img;
         WebPData wd{buf.data(), buf.size()};
@@ -341,10 +350,9 @@ std::shared_ptr<Image> decode_webp(const std::vector<uint8_t>& buf) {
     }
     // Decode straight to the size shown, without the smoothing passes: much
     // less work for a 400-pixel screen.
-    int tw = w, th = h;
-    if (w > MAX_IMAGE_W) {
-        tw = MAX_IMAGE_W;
-        th = std::max(1, (int)((int64_t)h * MAX_IMAGE_W / w));
+    int tw, th;
+    fit(w, h, tw, th);
+    if (tw != w || th != h) {
         cfg.options.use_scaling = 1;
         cfg.options.scaled_width = tw;
         cfg.options.scaled_height = th;
@@ -367,8 +375,9 @@ std::shared_ptr<Image> decode_file(const std::string& path, const std::string& n
         std::shared_ptr<Image> img;
         NSVGimage* doc = nsvgParseFromFile(path.c_str(), "px", 96.0f);
         if (doc && doc->width > 0 && doc->height > 0) {
-            float scale = doc->width > MAX_IMAGE_W ? MAX_IMAGE_W / doc->width : 1.0f;
-            int w = (int)(doc->width * scale), h = (int)(doc->height * scale);
+            int w, h;
+            fit((int)doc->width, (int)doc->height, w, h);
+            float scale = (float)w / doc->width;
             std::vector<unsigned char> data((size_t)w * h * 4);
             NSVGrasterizer* rast = nsvgCreateRasterizer();
             nsvgRasterize(rast, doc, 0, 0, scale, data.data(), w, h, w * 4);
@@ -384,7 +393,7 @@ std::shared_ptr<Image> decode_file(const std::string& path, const std::string& n
         fseek(f, 0, SEEK_END);
         long sz = ftell(f);
         fseek(f, 0, SEEK_SET);
-        if (sz > 12 && sz < 32 * 1024 * 1024) {
+        if (sz > 12 && sz < 8 * 1024 * 1024) {
             buf.resize((size_t)sz);
             if (fread(buf.data(), 1, buf.size(), f) != buf.size()) buf.clear();
         }
@@ -393,6 +402,8 @@ std::shared_ptr<Image> decode_file(const std::string& path, const std::string& n
     if (buf.size() < 12) return nullptr;
     if (memcmp(buf.data(), "RIFF", 4) == 0 && memcmp(buf.data() + 8, "WEBP", 4) == 0) return decode_webp(buf);
     int w = 0, h = 0, n = 0;
+    if (!stbi_info_from_memory(buf.data(), (int)buf.size(), &w, &h, &n) || (int64_t)w * h > MAX_SOURCE_PIXELS)
+        return nullptr;
     unsigned char* data = stbi_load_from_memory(buf.data(), (int)buf.size(), &w, &h, &n, 4);
     if (!data) return nullptr;
     auto img = to_image(data, w, h);
@@ -407,7 +418,11 @@ std::shared_ptr<Image> load_media_image(const std::string& media_dir, const std:
     bool known = false;
     auto img = g_images.find(key, known);
     if (known) return img;
-    img = decode_file(key, name);
+    try {
+        img = decode_file(key, name);
+    } catch (const std::bad_alloc&) {
+        img = nullptr;  // not enough memory for this one: show the card without it
+    }
     g_images.put(key, img);
     return img;
 }
