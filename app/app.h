@@ -34,7 +34,8 @@ struct Input {
     bool touch_down = false;  // touch started this frame
     bool touching = false;
     int tx = 0, ty = 0;
-    int scroll = 0;  // circle pad / c-stick vertical, pixels per frame (+ = down)
+    int scroll = 0;    // circle pad / c-stick vertical, pixels per frame (+ = down)
+    int scroll_x = 0;  // and horizontal (+ = right)
 };
 
 class Platform {
@@ -256,6 +257,7 @@ private:
     void draw_buttons();
     bool answer_shown_ = false;
     int scroll_ = 0;
+    bool has_extra_ = false;  // the card has sections "Show extra sections" opens
     int64_t shown_at_ms_ = 0;
     int64_t paused_at_ms_ = 0;
     int reviewed_ = 0;

@@ -186,6 +186,7 @@ public:
         in.tx = touch_down_ ? down_x_ : x_;
         in.ty = touch_down_ ? down_y_ : y_;
         in.scroll = scroll_;
+        in.scroll_x = scroll_x_;
         down_ = repeat_ = 0;
         touch_down_ = false;
         LightLock_Unlock(&lock_);
@@ -226,9 +227,11 @@ private:
         circlePosition cp, cs;
         hidCircleRead(&cp);
         hidCstickRead(&cs);
-        int scroll = 0;
+        int scroll = 0, scroll_x = 0;
         if (cp.dy > 20 || cp.dy < -20) scroll = -cp.dy / 12;
         if (cs.dy > 20 || cs.dy < -20) scroll += -cs.dy / 12;
+        if (cp.dx > 20 || cp.dx < -20) scroll_x = cp.dx / 12;
+        if (cs.dx > 20 || cs.dx < -20) scroll_x += cs.dx / 12;
         LightLock_Lock(&lock_);
         down_ |= down & ~KEY_TOUCH;
         repeat_ |= repeat;
@@ -243,6 +246,7 @@ private:
             }
         }
         scroll_ = scroll;
+        scroll_x_ = scroll_x;
         LightLock_Unlock(&lock_);
     }
     LightLock lock_;
@@ -250,7 +254,7 @@ private:
     volatile bool stop_ = false;
     u32 down_ = 0, repeat_ = 0, held_ = 0;
     bool touch_down_ = false;
-    int x_ = 0, y_ = 0, down_x_ = 0, down_y_ = 0, scroll_ = 0;
+    int x_ = 0, y_ = 0, down_x_ = 0, down_y_ = 0, scroll_ = 0, scroll_x_ = 0;
 };
 #endif
 

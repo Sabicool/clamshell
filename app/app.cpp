@@ -279,7 +279,7 @@ bool App::debug_select(const std::string& needle) {
 // ---------------------------------------------------------------- frame
 
 bool App::frame(const Input& in) {
-    if (in.down || in.touch_down || in.scroll) dirty = true;
+    if (in.down || in.touch_down || in.scroll || in.scroll_x) dirty = true;
     if (startup_sync_due_ && mode_ == Mode::Decks) {
         startup_sync_due_ = false;
         sync_flow(true);
@@ -641,7 +641,7 @@ void App::fetch_media(const std::vector<std::string>& names, bool quiet) {
 
 void App::on_decks(const Input& in) {
     int n = (int)rows_.size();
-    const int visible = 9;
+    const int visible = 8;  // as draw_decks shows
     if (in.down & K_DOWN && n) sel_ = (sel_ + 1) % n;
     if (in.down & K_UP && n) sel_ = (sel_ - 1 + n) % n;
     if (in.down & K_R && n) sel_ = std::min(n - 1, sel_ + visible);
@@ -690,13 +690,13 @@ void App::draw_decks() {
     gmtime_r(&now, &tmv);
     strftime(clock, sizeof clock, "%a %H:%M", &tmv);
     draw_header(top, "Decks", clock);
-    const int row_h = 23, visible = 9;
-    text(top, fonts_, 256, 27, "New", 11, t.new_c, FACE_SANS_BOLD);
-    text(top, fonts_, 296, 27, "Learn", 11, t.learn_c, FACE_SANS_BOLD);
-    text(top, fonts_, 338, 27, "Due", 11, t.review_c, FACE_SANS_BOLD);
+    const int row_h = 23, visible = 8;  // leaves a margin at the bottom
+    text(top, fonts_, 256, 28, "New", 11, t.new_c, FACE_SANS_BOLD);
+    text(top, fonts_, 296, 28, "Learn", 11, t.learn_c, FACE_SANS_BOLD);
+    text(top, fonts_, 338, 28, "Due", 11, t.review_c, FACE_SANS_BOLD);
     for (int i = 0; i < visible && list_scroll_ + i < (int)rows_.size(); i++) {
         const DeckRow& r = rows_[list_scroll_ + i];
-        int y = 40 + i * row_h;
+        int y = 42 + i * row_h;
         bool selected = list_scroll_ + i == sel_;
         if (selected) top.fill_round_rect(14, y, 372, row_h - 1, 6, t.accent);  // 14 px margins
         uint32_t tc = selected ? t.accent_text : t.text;
@@ -714,8 +714,8 @@ void App::draw_decks() {
     }
     if (rows_.empty()) text_centered(top, fonts_, {0, 100, 400, 30}, "No decks yet. Press X to sync.", 15, t.dim);
     if ((int)rows_.size() > visible) {
-        int bar_h = 207 * visible / (int)rows_.size();
-        int bar_y = 40 + (207 - bar_h) * list_scroll_ / std::max(1, (int)rows_.size() - visible);
+        int bar_h = row_h * visible * visible / (int)rows_.size();
+        int bar_y = 42 + (row_h * visible - bar_h) * list_scroll_ / std::max(1, (int)rows_.size() - visible);
         top.fill_round_rect(389, bar_y, 3, bar_h, 1, t.border);
     }
 
@@ -867,6 +867,7 @@ void App::present_card(const std::string& err) {
     shown_at_ms_ = pf_.local_clock_ms();
     mode_ = Mode::Review;
     dirty = true;
+    has_extra_ = has_hidden_sections(rendered_.answer);
     start_answer_ahead();
 }
 
@@ -1294,6 +1295,7 @@ void App::on_zoom(const Input& in) {
     if (in.held & K_UP) zoom_y_ -= step;
     if (in.held & K_DOWN) zoom_y_ += step;
     zoom_y_ += in.scroll / zoom_scale_;
+    zoom_x_ += in.scroll_x / zoom_scale_;
     clamp_zoom();
     if (zoom_x_ != ox || zoom_y_ != oy || zoom_scale_ != os) {
         zoom_dirty_ = true;
@@ -1663,7 +1665,7 @@ void App::on_review(const Input& in) {
         return;
     }
     Rect reveal_r{10, 112, 300, 34};
-    if (answer_shown_ && in.touch_down && !settings_.scratchpad && hit(reveal_r, in.tx, in.ty)) {
+    if (answer_shown_ && has_extra_ && in.touch_down && !settings_.scratchpad && hit(reveal_r, in.tx, in.ty)) {
         run_action("extra");
         return;
     }
@@ -1764,7 +1766,8 @@ void App::draw_review() {
     text(bottom, fonts_, 12, 68, can_undo_ ? "START: decks   SELECT: undo" : "START: back to decks", 12, t.dim);
     if (max_scroll() > 0 && scroll_ < max_scroll())
         text(bottom, fonts_, 12, 90, "More below ↓", 13, t.accent, FACE_SANS_BOLD);
-    if (answer_shown_)
+    // only for cards that have such sections (Malleus extra resources, hints...)
+    if (answer_shown_ && has_extra_)
         button(bottom, fonts_,
                {{10, 112, 300, 34}, settings_.reveal_hidden ? "Hide extra sections" : "Show extra sections", "", "ZR",
                 t.hard},

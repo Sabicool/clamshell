@@ -443,6 +443,20 @@ std::shared_ptr<Image> load_media_image(const std::string& media_dir, const std:
 }
 
 void clear_media_image_cache() { g_images.clear(); }
+
+bool has_hidden_sections(const std::string& html) {
+    // the selectors REVEAL_CSS opens
+    for (const char* needle : {"ExtraResourceContent", "hidden-content", "data-anki3ds-reveal"})
+        if (html.find(needle) != std::string::npos) return true;
+    // class "hints" or "hint" (as a whole class name)
+    for (size_t p = html.find("class="); p != std::string::npos; p = html.find("class=", p + 6)) {
+        size_t q = html.find_first_of("\"'", p + 6), e = q == std::string::npos ? q : html.find(html[q], q + 1);
+        if (e == std::string::npos) break;
+        std::string cls = " " + html.substr(q + 1, e - q - 1) + " ";
+        if (cls.find(" hint ") != std::string::npos || cls.find(" hints ") != std::string::npos) return true;
+    }
+    return false;
+}
 void (*g_slow_image_log)(const char*) = nullptr;
 
 void preload_media_images(const std::string& media_dir, const std::string& html) {

@@ -41,6 +41,8 @@ std::shared_ptr<Image> load_media_image(const std::string& media_dir, const std:
 void preload_media_images(const std::string& media_dir, const std::string& html);
 // Called (from any thread) for each image that took over 300 ms to read and decode.
 extern void (*g_slow_image_log)(const char* line);
+// Whether a card's HTML has sections that "Show extra sections" (reveal_hidden) would open.
+bool has_hidden_sections(const std::string& html);
 // Frees the decoded images (before a sync or download, which need the memory).
 void clear_media_image_cache();
 
