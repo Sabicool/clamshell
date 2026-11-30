@@ -426,14 +426,16 @@ void App::progress(const std::string& title, const std::string& detail) {
 
 // ---------------------------------------------------------------- setup
 
+// Also reached from Settings > Sign in again, where B goes back
 void App::on_setup(const Input& in) {
-    Button own{{20, 50, 280, 56}, "Sign in to my sync server", "", "A"};
-    if ((in.down & K_A) || (in.touch_down && hit(own.r, in.tx, in.ty))) login_flow(true);
-#ifdef ANKI3DS_ANKIWEB
-    // AnkiWeb sign-in is only compiled in with permission from the Anki team (see README)
-    Button web{{20, 140, 280, 40}, "Sign in to AnkiWeb", "", "X"};
-    if ((in.down & K_X) || (in.touch_down && hit(web.r, in.tx, in.ty))) login_flow(false);
-#endif
+    Button web{{20, 50, 280, 56}, "Sign in to AnkiWeb", "", "A"};
+    Button own{{20, 140, 280, 40}, "Use my own sync server", "", "X"};
+    if ((in.down & K_A) || (in.touch_down && hit(web.r, in.tx, in.ty))) login_flow(false);
+    else if ((in.down & K_X) || (in.touch_down && hit(own.r, in.tx, in.ty))) login_flow(true);
+    else if ((in.down & K_B) && eng()->is_open()) {
+        mode_ = Mode::Settings;
+        dirty = true;
+    }
 }
 
 void App::draw_setup() {
@@ -441,25 +443,20 @@ void App::draw_setup() {
     top.resize(400, 240, t.bg);
     text_centered(top, fonts_, {0, 28, 400, 40}, APP_NAME, 30, t.text, FACE_SANS_BOLD);
     float y = paragraph(top, fonts_, 30, 86, 340,
-                        "Sign in to an Anki sync server to download your collection. Reviews you do here sync "
-                        "back, using exactly the same scheduling as Anki on your other devices.",
+                        "Sign in to AnkiWeb, or your own Anki sync server, to download your collection. "
+                        "Reviews you do here sync back, using exactly the same scheduling as Anki on your "
+                        "other devices.",
                         15, t.text);
     paragraph(top, fonts_, 30, y + 8, 340,
-              "AnkiWeb's terms currently only allow Anki's own apps, so a self-hosted sync server (built into "
-              "Anki) is the supported option. This 3DS never uploads a whole collection.",
+              "AnkiWeb sync is used with the Anki team's permission. This 3DS never uploads a whole collection.",
               13, t.dim);
     bottom.resize(320, 240, t.bg);
-    button(bottom, fonts_, {{20, 50, 280, 56}, "Sign in to my sync server", "", "A"}, settings_.night);
-    text_centered(bottom, fonts_, {20, 108, 280, 20}, "e.g. http://192.168.1.20:8080/", 12, t.dim);
-#ifdef ANKI3DS_ANKIWEB
-    button(bottom, fonts_, {{20, 140, 280, 40}, "Sign in to AnkiWeb", "", "X", t.hard}, settings_.night);
-#else
-    paragraph(bottom, fonts_, 24, 140, 272,
-              "AnkiWeb isn't available: its terms only allow Anki's own apps. Point your other devices at the "
-              "same sync server instead.",
-              12, t.dim);
-#endif
-    text_centered(bottom, fonts_, {0, 214, 320, 20}, "Press HOME to exit", 12, t.dim);
+    button(bottom, fonts_, {{20, 50, 280, 56}, "Sign in to AnkiWeb", "", "A"}, settings_.night);
+    text_centered(bottom, fonts_, {20, 108, 280, 20}, "Your AnkiWeb email and password", 12, t.dim);
+    button(bottom, fonts_, {{20, 140, 280, 40}, "Use my own sync server", "", "X"}, settings_.night);
+    text_centered(bottom, fonts_, {20, 182, 280, 20}, "e.g. http://192.168.1.20:8080/", 12, t.dim);
+    text_centered(bottom, fonts_, {0, 214, 320, 20}, eng()->is_open() ? "B Back" : "Press HOME to exit", 12,
+                  t.dim);
 }
 
 void App::confirm_download(bool requested) {
@@ -479,12 +476,6 @@ void App::login_flow(bool custom_server) {
         endpoint = url;
     } else {
         endpoint = "https://sync.ankiweb.net/";
-    }
-    if (!server_allowed(endpoint)) {
-        show_message("AnkiWeb isn't available",
-                     "AnkiWeb's terms only allow Anki's own apps. Use your own sync server's address instead.",
-                     eng()->is_open() ? Mode::Settings : Mode::Setup);
-        return;
     }
     std::string user, pass;
     if (!pf_.keyboard(custom_server ? "Username" : "AnkiWeb email", settings_.username, false, user)) return;
@@ -516,24 +507,6 @@ void App::login_flow(bool custom_server) {
 
 // ---------------------------------------------------------------- sync
 
-bool App::server_allowed(const std::string& endpoint) const {
-#ifdef ANKI3DS_ANKIWEB
-    (void)endpoint;
-    return true;
-#else
-    std::string host = endpoint;
-    size_t p = host.find("://");
-    if (p != std::string::npos) host = host.substr(p + 3);
-    host = host.substr(0, host.find_first_of("/:"));
-    for (auto& ch : host) ch = (char)tolower((unsigned char)ch);
-    return !(host == "ankiweb.net" || (host.size() > 12 && host.compare(host.size() - 12, 12, ".ankiweb.net") == 0));
-#endif
-}
-
-static const char* ANKIWEB_BLOCKED =
-    "This 3DS is signed in to AnkiWeb, but AnkiWeb's terms only allow Anki's own apps, so Clamshell won't sync "
-    "with it. Sign in to your own sync server in Settings > Sign in again.";
-
 // automatic: started by the "Sync automatically" setting. Problems go in the
 // deck list's status line rather than a message, except a full download, which always asks.
 void App::free_for_network() {
@@ -546,17 +519,7 @@ void App::free_for_network() {
 void App::sync_flow(bool automatic) {
     free_for_network();
     if (settings_.hkey.empty()) {
-        if (!automatic) show_message("Not signed in", "Sign in to your sync server from Settings first.", Mode::Decks);
-        return;
-    }
-    if (!server_allowed(settings_.endpoint)) {
-        if (automatic) {
-            status_ = "Not syncing: AnkiWeb isn't allowed. Sign in to your own server in Settings.";
-            mode_ = Mode::Decks;
-            dirty = true;
-        } else {
-            show_message("AnkiWeb isn't available", ANKIWEB_BLOCKED, Mode::Decks);
-        }
+        if (!automatic) show_message("Not signed in", "Sign in from Settings first.", Mode::Decks);
         return;
     }
     std::string err;
@@ -622,10 +585,6 @@ void App::sync_after_studying() {
 
 void App::full_download_flow() {
     free_for_network();
-    if (!server_allowed(settings_.endpoint)) {
-        show_message("AnkiWeb isn't available", ANKIWEB_BLOCKED, eng()->is_open() ? Mode::Decks : Mode::Setup);
-        return;
-    }
     std::string err;
     progress("Downloading collection…", "Connecting");
     if (!pf_.net_up(err)) {
@@ -666,10 +625,6 @@ void App::media_flow(int64_t deck_id, bool quiet) {
 
 // quiet: fetching before a study session; never interrupt it with a message
 void App::fetch_media(const std::vector<std::string>& names, bool quiet) {
-    if (!server_allowed(settings_.endpoint)) {
-        if (!quiet) show_message("AnkiWeb isn't available", ANKIWEB_BLOCKED, Mode::Decks);
-        return;
-    }
     std::string err;
     progress("Downloading images…", std::to_string(names.size()) + " files");
     if (!pf_.net_up(err)) {
@@ -2558,11 +2513,10 @@ void App::on_settings(const Input& in) {
             if (activate || delta) open_buttons(0, Mode::Settings);
             break;
         case 7:
-#ifdef ANKI3DS_ANKIWEB
-            if (activate) login_flow(settings_.endpoint != "https://sync.ankiweb.net/");
-#else
-            if (activate) login_flow(true);
-#endif
+            if (activate) {
+                mode_ = Mode::Setup;  // choose AnkiWeb or your own server; B comes back
+                dirty = true;
+            }
             break;
         case 8:
             if (activate) {
@@ -2640,7 +2594,7 @@ void App::draw_settings() {
             help = "Choose what L, R, ZL, ZR and ◀ ▶ do while reviewing: page, extra sections, undo, flags, or a "
                    "keyboard key for decks with their own shortcuts. Press A to open.";
             break;
-        case 7: help = "Sign in again, e.g. after changing your password. Server: " + settings_.endpoint; break;
+        case 7: help = "Sign in again or switch between AnkiWeb and your own server. Now: " + settings_.endpoint; break;
         case 8:
             help = "Downloads the whole collection from the sync server again. Reviews on this 3DS that haven't "
                    "been synced will be lost.";

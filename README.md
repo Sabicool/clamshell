@@ -10,7 +10,7 @@ An Anki-compatible flashcard client for the New Nintendo 3DS. Clamshell is unoff
 ## What it does
 
 - **Anki's own scheduling.** The study queue, FSRS, learning steps, fuzz, the load balancer, sibling burying, daily limits, undo, bury, suspend and flags are all desktop Anki's own code (currently Anki 26.09.4), so a card answered on the 3DS gets exactly the interval desktop would have given it.
-- **Two-way sync** with an Anki sync server, using Anki's own protocol. Reviews, card changes, deck limits and studied-today counts all sync, automatically when Clamshell opens and after you finish studying if you like. Images for the cards you're about to study download automatically.
+- **Two-way sync** with AnkiWeb or your own Anki sync server, using Anki's own protocol. Reviews, card changes, deck limits and studied-today counts all sync, automatically when Clamshell opens and after you finish studying if you like. Images for the cards you're about to study download automatically.
 - **Cards look like they do on a phone.** HTML and CSS layout (via litehtml), tables, PNG/JPEG/GIF/WebP/SVG images, Image Occlusion, stacked fractions and common MathJax, night mode, and adjustable text size. Cards are presented the way AnkiDroid and AnkiMobile present them, so templates use their small-screen layouts.
 - **Card templates' JavaScript runs** (via QuickJS), so things like Malleus's one-by-one clozes and collapsible resource sections work, driven from the buttons. Emoji (such as the flags on Malleus's country labels) are drawn with bundled Twemoji images.
 - **Custom study and filtered decks**, as on desktop: study ahead, cram, review forgotten cards, raise today's limits, preview new cards, and rebuild or empty filtered decks one at a time or all at once.
@@ -20,26 +20,25 @@ An Anki-compatible flashcard client for the New Nintendo 3DS. Clamshell is unoff
 
 ## Syncing and AnkiWeb
 
-Clamshell syncs with Anki's own sync code, the same code desktop Anki uses, so technically it can sync with AnkiWeb directly, and it does so reliably in the developer's personal build. But AnkiWeb's [terms](https://ankiweb.net/account/terms) only allow Anki's own apps (desktop Anki, AnkiMobile, AnkiDroid and AnkiUniversal) to use it, so **the published download syncs with a self-hosted sync server** and won't sign in to AnkiWeb. That server is part of Anki itself ([manual](https://docs.ankiweb.net/sync-server.html)), and desktop Anki, AnkiDroid and AnkiMobile can all use it in place of AnkiWeb, so all your devices stay in step.
+Clamshell syncs with **AnkiWeb**, using Anki's own sync code (the same code desktop Anki uses). AnkiWeb's [terms](https://ankiweb.net/account/terms) only allow Anki's own apps unless the Anki team agrees otherwise; they have kindly allowed Clamshell to sync with it, on the understanding that it stays reasonably up to date with Anki. Sign in with your usual AnkiWeb email and password and your 3DS syncs alongside your other devices, with nothing to set up.
 
-Ways to run one:
+If you'd rather keep your collection on your own machine, Clamshell also syncs with a **self-hosted sync server**. That server is part of Anki itself ([manual](https://docs.ankiweb.net/sync-server.html)), and desktop Anki, AnkiDroid and AnkiMobile can all use it in place of AnkiWeb. Ways to run one:
 
 - **On your computer while you study**: `tools/run-sync-server.sh` in this repository starts Anki's server on a Mac and prints the address to use (on other systems, `python -m anki.syncserver` does the same; see the manual).
 - **Always on**: on a home server, NAS or Raspberry Pi, with `python -m anki.syncserver` from the `anki` Python package, a container, or on NixOS `services.anki-sync-server`. To sync away from home it needs to be reachable over HTTPS with a real certificate.
 
-AnkiWeb sign-in will come to the published download only if the Anki team allows it.
+Then point desktop Anki at it (Preferences → Syncing → Self-hosted sync server; the first time, choose **Upload to server**) and choose **Use my own sync server** on the 3DS.
 
 ## Getting started
 
 You need a New 3DS or New 2DS XL with the Homebrew Launcher (any custom firmware set-up, e.g. from [3ds.hacks.guide](https://3ds.hacks.guide/)). The original 3DS and 2DS don't have the memory or speed for Anki's backend.
 
 1. **Install the app.** Download `clamshell.3dsx` from the [latest release](https://github.com/Sabicool/clamshell/releases) and copy it to `sdmc:/3ds/` on the SD card.
-2. **Start a sync server** (see [Syncing and AnkiWeb](#syncing-and-ankiweb)) and note its address, e.g. `http://192.168.1.20:8080/`, plus the username and password you gave it.
-3. **Move desktop Anki to it.** Preferences → Syncing → Self-hosted sync server → paste the address, then sync and sign in. The first time, choose **Upload to server**. Your other devices then sync with it instead of AnkiWeb (AnkiDroid and AnkiMobile have the same setting). To go back to AnkiWeb later, clear that field and sync again.
-4. **On the 3DS**, open Clamshell from the Homebrew Launcher, choose **Sign in to my sync server**, and enter the address, username and password. It downloads your collection; a large one takes a few minutes over the 3DS's Wi-Fi.
-5. **Check the clock.** The 3DS has no time zone setting, so the app uses the one desktop Anki recorded (Settings → Time zone, marked *auto*). If the time on the deck list is wrong, fix the 3DS's date and time in System Settings; servers refuse to sync when clocks are more than five minutes apart.
+2. **Sync desktop Anki** so AnkiWeb has your latest reviews.
+3. **On the 3DS**, open Clamshell from the Homebrew Launcher, choose **Sign in to AnkiWeb**, and enter your AnkiWeb email and password. It downloads your collection; a large one takes a few minutes over the 3DS's Wi-Fi. (Using your own sync server instead? Choose **Use my own sync server** and enter its address too; see [Syncing and AnkiWeb](#syncing-and-ankiweb).)
+4. **Check the clock.** The 3DS has no time zone setting, so the app uses the one desktop Anki recorded (Settings → Time zone, marked *auto*). If the time on the deck list is wrong, fix the 3DS's date and time in System Settings; servers refuse to sync when clocks are more than five minutes apart.
 
-Clamshell syncs when it opens and after you finish studying (Settings → Sync automatically changes this), or press **X** on the deck list any time. If it can't reach the server, for example away from home, it says so on the deck list and you can carry on studying. Anything that goes wrong is written to `sdmc:/3ds/clamshell/log.txt`. For reporting problems, the same folder also has `timing.txt` (how long each step of studying took, including slow images and SD card operations), `net-log.txt` (each sync request's timings) and, if the app ever has to stop, `crash.txt` with the reason.
+Clamshell syncs when it opens and after you finish studying (Settings → Sync automatically changes this), or press **X** on the deck list any time. If it can't reach the server, for example with no Wi-Fi, it says so on the deck list and you can carry on studying. Anything that goes wrong is written to `sdmc:/3ds/clamshell/log.txt`. For reporting problems, the same folder also has `timing.txt` (how long each step of studying took, including slow images and SD card operations), `net-log.txt` (each sync request's timings) and, if the app ever has to stop, `crash.txt` with the reason.
 
 To just try it without a server, close desktop Anki and copy your `collection.anki2` (and any images, from `collection.media`) into `sdmc:/3ds/clamshell/`. The app opens it directly, but reviews made that way can't be synced back.
 

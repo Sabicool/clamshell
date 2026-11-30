@@ -21,7 +21,7 @@ shot setup
 type {ENDPOINT}
 type test
 type test
-key A
+key X
 select Languages
 key RIGHT
 select Demo
