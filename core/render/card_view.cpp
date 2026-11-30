@@ -26,6 +26,7 @@
 #include "nanosvg/nanosvg.h"
 #include "nanosvg/nanosvgrast.h"
 #include <list>
+#include <set>
 #include <mutex>
 
 #include "webp/decode.h"
@@ -419,8 +420,7 @@ std::shared_ptr<Image> decode_file(const std::string& path, const std::string& n
 // Images that are slow to load (big PNGs and WebPs: seconds on a 3DS) are
 // kept as screen-sized copies in g_image_cache_dir, in QOI, a simple lossless
 // format that decodes quickly. The originals and the collection are untouched:
-// the copies only ever exist on this device. Each copy records the original's
-// size, so a replaced image is loaded afresh.
+// the copies only ever exist on this device.
 
 std::string g_image_cache_dir;
 double g_image_cache_min_ms = 300;
@@ -497,12 +497,10 @@ std::vector<uint8_t> qoi_encode(const Image& img, uint64_t source_size) {
     return o;
 }
 
-std::shared_ptr<Image> qoi_decode(const std::vector<uint8_t>& d, uint64_t source_size) {
+std::shared_ptr<Image> qoi_decode(const std::vector<uint8_t>& d) {
     const size_t head = 12 + 14;
     if (d.size() < head + 8 || memcmp(d.data(), CACHE_MAGIC, 4) != 0 || memcmp(d.data() + 12, "qoif", 4) != 0)
         return nullptr;
-    uint64_t size = (uint64_t)get32(d.data() + 4) << 32 | get32(d.data() + 8);
-    if (size != source_size) return nullptr;  // the original changed
     int w = (int)get32(d.data() + 16), h = (int)get32(d.data() + 20);
     if (w <= 0 || h <= 0 || w > MAX_IMAGE_W || h > MAX_IMAGE_H) return nullptr;
     auto img = std::make_shared<Image>();
@@ -565,10 +563,6 @@ std::vector<uint8_t> read_all(const std::string& path) {
     return buf;
 }
 
-long file_size(const std::string& path) {
-    struct stat st;
-    return stat(path.c_str(), &st) == 0 ? (long)st.st_size : -1;
-}
 
 }  // namespace
 
@@ -577,26 +571,34 @@ std::shared_ptr<Image> load_media_image(const std::string& media_dir, const std:
     bool known = false;
     auto img = g_images.find(key, known);
     if (known) return img;
-    // a screen-sized copy saved earlier?
+    // A screen-sized copy saved earlier? Looked up first, without touching the
+    // original: on a 3DS, finding one file among Anki's thousands in
+    // collection.media takes about two seconds (FAT reads the folder from the
+    // start), whatever the file's size. The copies sit in 256 small folders.
+    // (An image replaced under the same name keeps its old copy: Anki gives
+    // changed images new names.)
     std::string cached;
-    long source = -1;
     if (!g_image_cache_dir.empty() && media_dir != "" && name.rfind("clamshell-emoji", 0) != 0) {
-        char hex[24];
-        snprintf(hex, sizeof hex, "%016llx", (unsigned long long)fnv1a(name));
-        cached = g_image_cache_dir + "/" + hex + ".qoi";
-        source = file_size(key);
-        if (source >= 0) {
-            try {
-                std::vector<uint8_t> data = read_all(cached);
-                if (!data.empty()) img = qoi_decode(data, (uint64_t)source);
-            } catch (const std::bad_alloc&) {
-                img = nullptr;
-            }
-            if (img) {
-                g_images.put(key, img);
-                return img;
-            }
+        uint64_t h = fnv1a(name);
+        char sub[8], file[24];
+        snprintf(sub, sizeof sub, "%02x", (unsigned)(h >> 56));
+        snprintf(file, sizeof file, "%016llx", (unsigned long long)h);
+        std::string dir = g_image_cache_dir + "/" + sub;
+        cached = dir + "/" + file + ".qoi";
+        try {
+            std::vector<uint8_t> data = read_all(cached);
+            if (!data.empty()) img = qoi_decode(data);
+        } catch (const std::bad_alloc&) {
+            img = nullptr;
         }
+        if (img) {
+            g_images.put(key, img);
+            return img;
+        }
+        static std::mutex dirs_lock;
+        static std::set<std::string> made;
+        std::lock_guard<std::mutex> l(dirs_lock);
+        if (made.insert(dir).second) mkdir(dir.c_str(), 0777);
     }
     auto t0 = std::chrono::steady_clock::now();
     try {
@@ -606,9 +608,9 @@ std::shared_ptr<Image> load_media_image(const std::string& media_dir, const std:
     }
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     // slow to load: keep a screen-sized copy for next time (written in the background)
-    if (img && ms >= g_image_cache_min_ms && !cached.empty() && source >= 0) {
+    if (img && ms >= g_image_cache_min_ms && !cached.empty()) {
         try {
-            std::vector<uint8_t> data = qoi_encode(*img, (uint64_t)source);
+            std::vector<uint8_t> data = qoi_encode(*img, 0);
             if (g_image_cache_write) {
                 g_image_cache_write(cached, std::move(data));
             } else if (FILE* f = fopen(cached.c_str(), "wb")) {

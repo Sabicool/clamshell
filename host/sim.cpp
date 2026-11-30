@@ -1,3 +1,5 @@
+#include <chrono>
+#include <thread>
 // Desktop simulator for the 3DS app: runs the real App with scripted input and
 // writes screenshots laid out like the console (top screen above bottom).
 //
@@ -95,6 +97,12 @@ int main(int argc, char** argv) {
     std::string line;
     while (std::getline(script, line)) {
         if (line.empty() || line[0] == '#') continue;
+        // let background work (a card being prepared, an answer saving) finish
+        // first, as someone reading would
+        for (int i = 0; i < 2000 && app.busy(); i++) {
+            app.frame(idle);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
         std::istringstream ss(line);
         std::string cmd;
         ss >> cmd;

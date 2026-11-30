@@ -98,6 +98,8 @@ public:
     int worker_core() const { return worker_.core(); }
     int prep_core() const { return prep_.core(); }
     Mode mode() const { return mode_; }
+    // preparing a card, or a press waiting on the background (for the test drivers)
+    bool busy() const { return loading_card_ || pending_reveal_ || pending_rating_ >= 0 || job_pending_; }
     // Test hook for the simulator: select the first deck row whose name contains `needle`.
     bool debug_select(const std::string& needle);
 
@@ -309,6 +311,14 @@ private:
     void next_card();
     void show_answer();
     void answer(Rating r);
+    void answer_now(Rating r, uint32_t millis);
+    // waiting on the background threads, without stopping the main loop
+    bool loading_card_ = false;  // card_ is being prepared ("Preparing…")
+    bool force_present_ = false; // its preparation failed: prepare it in present_card
+    bool pending_reveal_ = false;
+    int pending_rating_ = -1;
+    uint32_t pending_millis_ = 0;
+    int64_t pending_card_ = 0;
     void undo();
     void show_message(const std::string& title, const std::string& body, Mode ret);
     std::vector<ui::Button> review_buttons();

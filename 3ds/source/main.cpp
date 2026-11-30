@@ -366,6 +366,11 @@ int main() {
         std::string line = linebuf;
         while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
         if (line.empty() || line[0] == '#') continue;
+        // let background work (a card being prepared, an answer saving) finish first
+        for (int i = 0; i < 1200 && app.busy(); i++) {
+            app.frame(idle);
+            show();
+        }
         std::string cmd = line.substr(0, line.find(' '));
         std::string arg = line.find(' ') == std::string::npos ? "" : line.substr(line.find(' ') + 1);
         u64 t0 = osGetTime();

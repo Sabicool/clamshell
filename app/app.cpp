@@ -318,6 +318,30 @@ bool App::frame(const Input& in) {
         job_pending_ = false;
         apply_job();
     }
+    // things waiting on the background threads, done as soon as they can be
+    if (mode_ == Mode::Review) {
+        if (loading_card_) {
+            collect_prefetch();
+            if (prefetch_ && card_ && prefetch_->card_id == card_->id) {
+                present_card("");
+            } else if (!prefetch_job_) {  // its preparation failed
+                force_present_ = true;
+                present_card("");
+            }
+        }
+        if (pending_reveal_ && (!ahead_ || ahead_->done)) show_answer();
+        if (pending_rating_ >= 0) {
+            bool saving = job_pending_ && !job_done_;
+            bool preparing = !prefetch_ && prefetch_job_ && next_id_ && prefetch_job_->card_id == next_id_ &&
+                             !prefetch_job_->done;
+            if (!saving && !preparing) {
+                int r = pending_rating_;
+                pending_rating_ = -1;
+                if (card_ && card_->id == pending_card_ && answer_shown_) answer_now((Rating)r, pending_millis_);
+                dirty = true;
+            }
+        }
+    }
     // the next card, prepared in the background, as soon as it's ready
     write_logs_in_background();
     if (mode_ == Mode::Review) {
@@ -844,13 +868,8 @@ void App::next_card() {
 
 void App::present_card(const std::string& err) {
     ahead_.reset();  // (a job still running finishes on its own, unused)
+    pending_reveal_ = false;
     collect_prefetch();
-    // the next card may be on its way already: better to wait for it than redo it
-    if (card_ && prefetch_job_ && prefetch_job_->card_id == card_->id && !prefetch_job_->done) {
-        auto job = prefetch_job_;
-        prep_.wait_until([job] { return job->done.load(); });
-        collect_prefetch();
-    }
     if (card_ && card_->prepared && prefetch_ && prefetch_->card_id == card_->id) {
         // details the engine left out because the app already rendered this card
         const StudyCard& p = prefetch_->card;
@@ -904,7 +923,24 @@ void App::present_card(const std::string& err) {
         cancel_prefetch();
         dirty = true;
         STEP_TIME("  prefetched");
+    } else if (!force_present_) {
+        // Not prepared yet: prepare it in the background (images, script,
+        // layout) and say so, rather than hold up the main loop, which has to
+        // keep answering the system (closing the lid, HOME).
+        if (!(prefetch_job_ && prefetch_job_->card_id == card_->id)) {
+            cancel_prefetch();
+            auto job = std::make_shared<PrefetchJob>();
+            job->card_id = card_->id;
+            prefetch_job_ = job;
+            prepare_prefetch(job, *card_);
+        }
+        loading_card_ = true;
+        mode_ = Mode::Review;
+        dirty = true;
+        return;
     } else {
+        // (its preparation failed: do it here)
+        force_present_ = false;
         cancel_prefetch();
         rendered_.question = card_->question;
         rendered_.answer = card_->answer;
@@ -922,6 +958,7 @@ void App::present_card(const std::string& err) {
         render_current();
         STEP_TIME("  layout+draw");
     }
+    loading_card_ = false;
     scroll_ = 0;
     shown_at_ms_ = pf_.local_clock_ms();
     mode_ = Mode::Review;
@@ -1079,13 +1116,16 @@ void App::start_answer_ahead() {
 }
 
 void App::show_answer() {
+    if (loading_card_) return;
+    if (ahead_ && !ahead_->done) {  // still being prepared: shown when it's ready (frame)
+        pending_reveal_ = true;
+        dirty = true;
+        return;
+    }
+    pending_reveal_ = false;
     STEP_MARK();
     answer_shown_ = true;
     auto a = std::move(ahead_);
-    if (a && !a->done) {
-        prep_.wait_until([&] { return a->done.load(); });
-        STEP_TIME("answer: waited for it");
-    }
     if (a && (a->failed || !a->done)) a.reset();
     if (a) {
         if (!a->done) {
@@ -1126,8 +1166,26 @@ void App::show_answer() {
 }
 
 void App::answer(Rating r) {
-    if (!card_) return;
+    if (!card_ || loading_card_) return;
     uint32_t millis = (uint32_t)std::max<int64_t>(0, pf_.local_clock_ms() - shown_at_ms_);
+    // The previous answer is still saving, or the next card is still being
+    // prepared: note the rating (and its time) and act on it when ready, so the
+    // main loop never stops (see frame).
+    bool saving = job_pending_ && !job_done_;
+    bool preparing = !prefetch_ && prefetch_job_ && next_id_ && prefetch_job_->card_id == next_id_ &&
+                     !prefetch_job_->done;
+    if (saving || preparing) {
+        pending_rating_ = (int)r;
+        pending_millis_ = millis;
+        pending_card_ = card_->id;
+        dirty = true;
+        return;
+    }
+    answer_now(r, millis);
+}
+
+void App::answer_now(Rating r, uint32_t millis) {
+    if (!card_) return;
     int64_t rated = card_->id;
     finish_job();  // the previous answer decides which card this is
     // the backend put another card first (a learning card came back, say):
@@ -1137,12 +1195,6 @@ void App::answer(Rating r) {
     // The card the backend expects next is laid out already: show it now and
     // save the answer on the worker, which also confirms what comes next.
     collect_prefetch();
-    if (!prefetch_ && prefetch_job_ && prefetch_job_->card_id == next_id_ && next_id_) {
-        auto job = prefetch_job_;  // nearly ready: worth the wait
-        prep_.wait_until([job] { return job->done.load(); });
-        collect_prefetch();
-        STEP_TIME("  waited for the next card");
-    }
     bool ahead = prefetch_ && next_id_ && prefetch_->card_id == next_id_;
     if (!ahead) {
         std::string err;
@@ -1876,6 +1928,7 @@ void App::draw_ring() {
 }
 
 void App::on_review(const Input& in) {
+    if (loading_card_ && !(in.down & (K_START | K_SELECT))) return;
     if (zoom_open_) {
         on_zoom(in);
         return;
@@ -1930,6 +1983,8 @@ void App::on_review(const Input& in) {
         }
     }
     if (in.down & K_START) {
+        loading_card_ = pending_reveal_ = false;
+        pending_rating_ = -1;
         cancel_prefetch();
         flush_timing(pf_.data_dir());
         build_rows();
@@ -1976,6 +2031,14 @@ void App::on_review(const Input& in) {
 
 void App::draw_review() {
     const Theme& t = theme(settings_.night);
+    if (loading_card_) {  // the card is being prepared in the background
+        top.resize(400, 240, t.bg);
+        text_centered(top, fonts_, {0, 104, 400, 24}, "Preparing the card…", 16, t.dim);
+        bottom.resize(320, 240, t.bg);
+        text_centered(bottom, fonts_, {0, 100, 320, 20}, "Loading its images", 13, t.dim);
+        text(bottom, fonts_, 12, 216, "START: decks", 12, t.dim);
+        return;
+    }
     const Canvas& cv = view_->canvas();
     top.resize(400, 240, t.bg);
     for (int y = 0; y < 240 && y + scroll_ < cv.height(); y++)
@@ -1985,6 +2048,12 @@ void App::draw_review() {
         int bar_h = std::max(12, 240 * 240 / cv.height());
         int bar_y = (240 - bar_h) * scroll_ / std::max(1, max_scroll());
         top.fill_round_rect(395, bar_y, 4, bar_h, 2, rgba(0, 0, 0, 90));
+    }
+    if (pending_reveal_ || pending_rating_ >= 0) {  // a press waiting on the background
+        const char* what = pending_reveal_ ? "Preparing the answer…" : "Saving…";
+        int w = (int)text_w(fonts_, what, 12) + 16;
+        top.fill_round_rect(400 - w - 6, 216, w, 20, 8, rgba(0, 0, 0, 160));
+        text(top, fonts_, (float)(400 - w - 6 + 8), 219, what, 12, rgba(255, 255, 255));
     }
     if (zoom_open_) {
         // outline the magnified area on the top screen
