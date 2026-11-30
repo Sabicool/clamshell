@@ -38,6 +38,7 @@ select Physiology
 key A
 key A
 shot physio-1
+holdshot ZR 20 110 110 ring
 touch 207 19
 drag 160 120 210 60 10
 shot zoom
@@ -76,7 +77,7 @@ key B
 """
 
 KEEP = ["decks", "question", "answer-fraction", "physio-1", "physio-2", "menu", "scratchpad", "zoom", "buttons",
-        "settings", "night"]
+        "settings", "night", "ring"]
 
 
 def main():
@@ -111,7 +112,7 @@ def main():
         o.save(os.path.join(OUT, out), optimize=True)
 
     strip(["decks", "answer-fraction", "physio-1", "night"], "overview.png")
-    strip(["menu", "scratchpad", "zoom", "buttons"], "features.png")
+    strip(["ring", "menu", "scratchpad", "zoom"], "features.png")
     print("screenshots in", OUT)
 
 

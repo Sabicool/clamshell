@@ -427,9 +427,27 @@ int main() {
             show();
         } else if (cmd == "frames") {
             for (int i = 0; i < atoi(arg.c_str()); i++) { app.frame(idle); show(); }
-        } else if (cmd == "shot") {
+        } else if (cmd == "shot" || cmd == "holdshot") {
+            // holdshot <key> <frames> <stick x> <stick y> <name>: a screenshot while still holding, then let go
+            Input in = idle;
+            std::string name = arg;
+            if (cmd == "holdshot") {
+                char kb[16] = {0}, nb[64] = {0};
+                int n = 0, sx = 0, sy = 0;
+                sscanf(arg.c_str(), "%15s %d %d %d %63s", kb, &n, &sx, &sy, nb);
+                name = nb;
+                in.held = keyof(kb);
+                in.stick_x = sx;
+                in.stick_y = sy;
+                for (int i = 0; i < n; i++) {
+                    in.down = i == 0 ? in.held : 0;
+                    app.frame(in);
+                    show();
+                }
+                in.down = 0;
+            }
             app.dirty = true;
-            app.frame(idle);
+            app.frame(in);
             show();
             show();  // both buffers now hold this frame
             Canvas top = readback(GFX_TOP, 400), bot = readback(GFX_BOTTOM, 320);
@@ -438,7 +456,11 @@ int main() {
                 for (int x = 0; x < 400; x++) out.data()[(size_t)y * 400 + x] = top.data()[(size_t)y * 400 + x];
             for (int y = 0; y < 240; y++)
                 for (int x = 0; x < 320; x++) out.data()[(size_t)(y + 250) * 400 + x + 40] = bot.data()[(size_t)y * 320 + x];
-            out.save_png(dir + "/shot-" + arg + ".png");
+            out.save_png(dir + "/shot-" + name + ".png");
+            if (cmd == "holdshot") {
+                app.frame(idle);  // let go
+                show();
+            }
         }
         // heap in use, to watch for leaks and headroom
         struct mallinfo mi = mallinfo();

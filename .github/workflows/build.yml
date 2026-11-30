@@ -1,5 +1,6 @@
 # Builds Clamshell and checks it against Anki on every push. Pushing a tag like
-# v0.3.0 also publishes a GitHub release with the .3dsx attached.
+# v0.4.0 (matching core/version.h) also publishes a GitHub release with the
+# build on Anki's own backend attached as clamshell.3dsx.
 name: Build and test
 
 on:
@@ -92,7 +93,7 @@ jobs:
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, build-3ds]
+    needs: [test, build-3ds, build-3ds-anki]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -103,9 +104,12 @@ jobs:
             echo "Tag $GITHUB_REF_NAME doesn't match core/version.h ($version)"
             exit 1
           fi
+      # the release is the build on Anki's own backend (New 3DS)
       - uses: actions/download-artifact@v4
         with:
-          name: clamshell-3dsx
+          name: clamshell-anki-3dsx
+      - name: Name it clamshell.3dsx
+        run: mv clamshell-anki.3dsx clamshell.3dsx
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}

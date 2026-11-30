@@ -1,15 +1,15 @@
 # Clamshell
 
-An Anki-compatible flashcard client for the New Nintendo 3DS. Clamshell is unofficial: it works with your [Anki](https://apps.ankiweb.net/) collection, but isn't made by the Anki team. It reviews your own Anki collection with exactly the same scheduling as desktop Anki (FSRS included), shows cards with their HTML, CSS, images, MathJax and template JavaScript, and syncs with an Anki sync server so reviews carry over to your other devices.
+An Anki-compatible flashcard client for the New Nintendo 3DS. Clamshell is unofficial: it works with your [Anki](https://apps.ankiweb.net/) collection, but isn't made by the Anki team. It runs Anki's own backend (the Rust code at the heart of desktop Anki, compiled for the 3DS), so your collection is scheduled, rendered and synced by Anki itself; Clamshell adds an interface made for the console and a card renderer that shows cards' HTML, CSS, images, MathJax and template JavaScript.
 
-**Status: alpha (0.3.0).** It works day to day on a New 3DS, but expect rough edges, and keep backups of your collection as you would with any new client.
+**Status: alpha (0.4.0).** It works day to day on a New 3DS, but expect rough edges, and keep backups of your collection as you would with any new client. It needs a New 3DS or New 2DS XL.
 
 <p align="center"><img src="docs/screenshots/overview.png" alt="Deck list, a card with a stacked fraction, a card with an image, and night mode" width="100%"></p>
 <p align="center"><img src="docs/screenshots/features.png" alt="The More menu, the stylus scratchpad, the magnifier and button settings" width="100%"></p>
 
 ## What it does
 
-- **Same scheduling as desktop.** The scheduler is a line-by-line port of Anki 26.08: FSRS 6, learning steps, fuzz, the load balancer, sibling burying, daily limits and the study queue's ordering. It's checked against Anki itself (see [How it's tested](#how-its-tested)), so a card answered on the 3DS gets the interval desktop would have given it.
+- **Anki's own scheduling.** The study queue, FSRS, learning steps, fuzz, the load balancer, sibling burying, daily limits, undo, bury, suspend and flags are all desktop Anki's own code (currently Anki 26.09.4), so a card answered on the 3DS gets exactly the interval desktop would have given it.
 - **Two-way sync** with an Anki sync server, using Anki's own protocol. Reviews, card changes, deck limits and studied-today counts all sync, automatically when Clamshell opens and after you finish studying if you like. Images for the cards you're about to study download automatically.
 - **Cards look like they do on a phone.** HTML and CSS layout (via litehtml), tables, PNG/JPEG/GIF/WebP/SVG images, Image Occlusion, stacked fractions and common MathJax, night mode, and adjustable text size. Cards are presented the way AnkiDroid and AnkiMobile present them, so templates use their small-screen layouts.
 - **Card templates' JavaScript runs** (via QuickJS), so things like Malleus's one-by-one clozes and collapsible resource sections work, driven from the buttons. Emoji (such as the flags on Malleus's country labels) are drawn with bundled Twemoji images.
@@ -30,7 +30,7 @@ Published builds don't include AnkiWeb sign-in, and won't unless the Anki team a
 
 ## Getting started
 
-You need a New 3DS or New 2DS XL with the Homebrew Launcher (any custom firmware set-up, e.g. from [3ds.hacks.guide](https://3ds.hacks.guide/)). Older 3DS models may work but are untested and will be slow.
+You need a New 3DS or New 2DS XL with the Homebrew Launcher (any custom firmware set-up, e.g. from [3ds.hacks.guide](https://3ds.hacks.guide/)). The original 3DS and 2DS don't have the memory or speed for Anki's backend.
 
 1. **Install the app.** Download `clamshell.3dsx` from the [latest release](https://github.com/Sabicool/clamshell/releases) and copy it to `sdmc:/3ds/` on the SD card.
 2. **Start a sync server** (see above) and note its address, e.g. `http://192.168.1.20:8080/`, plus the username and password you gave it.
@@ -63,13 +63,11 @@ To just try it without a server, close desktop Anki and copy your `collection.an
 - **The first showing of an image is slow on a large collection**: finding one file among many thousands in `collection.media` takes the 3DS about two seconds. Each image is cached after that.
 - **Rendering differs from a browser in places**: bordered boxes aren't rounded, semi-bold text may look lighter, and some flexbox layouts aren't supported. `tools/renderdiff.py` puts a card as headless Chrome draws it beside Clamshell's rendering, to find these.
 - **MathJax is approximated**: symbols, Greek, sub- and superscripts, stacked fractions, roots and `\ce{}` work; more complex layouts show as plain text.
-- **Preview filtered decks** are untested (rescheduling filtered decks work).
-- Cards that have never had FSRS memory states computed (rare, usually old suspended cards) show an error when answered. Saving the deck options on desktop recomputes them.
 - The 3DS's maths library can, in rare edge cases, round an interval one day differently from desktop, as AnkiDroid's can.
 
 ## How it's tested
 
-The scheduling and sync code are compared with the official `anki` 26.08 Python package, which runs the same Rust engine as desktop Anki. Each check uses copies of collections, never the original.
+On the 3DS, the collection, scheduling and sync are Anki's own code. Clamshell also contains a C++ port of them (`core/`), which the desktop simulator and the tests below run, compared with the official `anki` Python package, which runs the same Rust engine as desktop Anki. Each check uses copies of collections, never the original.
 
 - `tools/difftest.py`: next states for every active card in a collection must match Anki's, field for field, with fuzz on. On a 17,000-card FSRS collection all 9,335 active cards matched. It also studies whole decks, letting each side pick its own cards, and requires the same cards in the same order and identical card and review-log rows afterwards (tested on a 65-card Malleus session, a deck with learning steps and a filtered deck).
 - `tools/synctest.py`: starts Anki's sync server, uploads from "desktop", downloads on the 3DS code, studies and edits on both sides, syncs both, and requires cards, notes, review logs and decks to end up identical. It runs with both the desktop network code and the 3DS's own (mbedTLS) network code.
@@ -80,7 +78,7 @@ The scheduling and sync code are compared with the official `anki` 26.08 Python 
 
 ## Building
 
-Every push to GitHub is built and tested by a GitHub Action, and pushing a version tag (`v0.3.0`, matching `core/version.h`) publishes a release with `clamshell.3dsx` attached.
+Every push to GitHub is built and tested by a GitHub Action, and pushing a version tag (`v0.4.0`, matching `core/version.h`) publishes a release with `clamshell.3dsx` (the build on Anki's backend) attached.
 
 Desktop tools and tests (macOS or Linux, with a C++17 compiler and libcurl):
 
@@ -98,17 +96,9 @@ ANKI_COLLECTION=path/to/collection.anki2 tools/.venv/bin/python tools/difftest.p
 
 `synctest.py`, `uitest.py` and `emutest.py` take the same `ANKI_COLLECTION` (or a path argument); `opstest.py` builds its own collection.
 
-The 3DS app (needs [devkitPro](https://devkitpro.org/) with devkitARM and libctru):
+## The 3DS app and Anki's backend
 
-```bash
-make -C 3ds
-```
-
-That produces `3ds/clamshell.3dsx`. `make -C 3ds selftest` builds the scripted variant the emulator tests use.
-
-## Running on Anki's own backend (experimental)
-
-Clamshell can also be built on Anki's real backend, compiled for the 3DS, instead of its own C++ port. The collection, scheduling, card rendering and sync are then upstream Anki code, and Clamshell's renderer, scripts, controls, magnifier and scratchpad sit on top. This builds on [Alex Molina's Anki 3DS](https://github.com/AlexMolina08/anki-3ds), which first got Anki's backend running on the console.
+The 3DS app runs Anki's real backend, compiled for the console: the collection, scheduling, card templates and sync are upstream Anki code, and Clamshell's renderer, scripts, controls, magnifier, ring and scratchpad sit on top. This builds on [Alex Molina's Anki 3DS](https://github.com/AlexMolina08/anki-3ds), which first got Anki's backend running on the console.
 
 - The backend lives in [Sabicool/clamshell-anki](https://github.com/Sabicool/clamshell-anki), checked out here as the `anki` submodule: Anki's own source (currently 26.09.3) with Alex's 3DS port and a `3ds/clamshell-bridge` crate on top. Its history is Anki's, so following Anki's releases is an ordinary merge from `ankitects/anki`. It also changes the 3DS storage layer for speed (one SD write per saved answer, 32 KB block reads, a write-ahead log kept between sessions) and retries syncs on a lossy Wi-Fi link.
 - To build it (Linux or macOS, with devkitPro's 3ds-dev, Python 3.11+, CMake, protoc and rustup):
@@ -129,13 +119,13 @@ bash anki/3ds/clamshell-bridge/build-3ds.sh
 make -C 3ds anki
 ```
 
-  `setup.sh` installs Rust nightly and `cargo-3ds` and builds mbedTLS and curl; `build-3ds.sh` compiles Anki's backend into `anki/out/3ds/clamshell-bridge/libclamshell_bridge.a` (a first build takes a while); `make` links `3ds/clamshell-anki.3dsx`, which shows as "Clamshell (Anki backend)" in the Homebrew Launcher and uses the same `sdmc:/3ds/clamshell/` folder as the normal build. `BRIDGE=path/to/libclamshell_bridge.a` points it at a bridge built elsewhere. CI builds it on every push too.
-- `app/engine.h` is the seam: `engine_anki.cpp` talks to the bridge, `engine_cpp.cpp` to the C++ port, and the rest of the app is the same for both.
+  `setup.sh` installs Rust nightly and `cargo-3ds` and builds mbedTLS and curl; `build-3ds.sh` compiles Anki's backend into `anki/out/3ds/clamshell-bridge/libclamshell_bridge.a` (a first build takes a while); `make` links `3ds/clamshell-anki.3dsx` (released as `clamshell.3dsx`; it uses `sdmc:/3ds/clamshell/`). `BRIDGE=path/to/libclamshell_bridge.a` points it at a bridge built elsewhere, and `make -C 3ds anki-selftest` builds the scripted variant the emulator tests use. CI builds it on every push. Plain `make -C 3ds` builds the app on Clamshell's C++ port instead, which runs on any 3DS but isn't released.
+- `app/engine.h` is the seam: `engine_anki.cpp` talks to Anki's backend, `engine_cpp.cpp` to the C++ port (desktop simulator and tests), and the rest of the app is the same for both.
 - The backend build is used day to day on a New 3DS with a 17,000-card collection: once a session is warm, an answer saves in about 70 ms and the next card is already on screen. It's about 22 MB, against 10 MB, and needs a New 3DS. In the Azahar emulator it signs in, downloads, studies, undoes, buries, flags, marks and syncs, with reviews arriving on desktop.
 
 ## How it works
 
-- `core/` is portable C++17 that builds for both the 3DS and desktop: the collection (SQLite, schema 18), the scheduler (`states.cpp`, `fsrs.cpp`, `rng.cpp`, ported from Anki's `rslib`, the `fsrs` crate and the parts of Rust's `rand` Anki uses, so random choices are bit-identical), the queue builder (`queue.cpp`), sync protocol v11 (`sync.cpp`), templates and media.
+- `core/` is portable C++17 that builds for both the 3DS and desktop. Its port of Anki (used by the desktop simulator and tests): the collection (SQLite, schema 18), the scheduler (`states.cpp`, `fsrs.cpp`, `rng.cpp`, ported from Anki's `rslib`, the `fsrs` crate and the parts of Rust's `rand` Anki uses, so random choices are bit-identical), the queue builder (`queue.cpp`), sync protocol v11 (`sync.cpp`), templates and media.
 - `core/render/` lays out card HTML with [litehtml](https://github.com/litehtml/litehtml) and draws it in software: stb_truetype with Roboto for card text (as on AnkiDroid) and DejaVu for the interface and any characters Roboto lacks, stb_image, libwebp and nanosvg, plus a small MathJax-to-HTML converter.
 - `core/js/` runs template JavaScript with [QuickJS-ng](https://github.com/quickjs-ng/quickjs) against a DOM built with gumbo, then hands the resulting HTML to the renderer.
 - `app/` is the interface, drawn into two canvases. `3ds/source/` puts them on the screens and provides the SD card, networking (mbedTLS with a bundled CA list, since the console's own TLS is too old) and input. `host/` runs the same app on a desktop for testing.

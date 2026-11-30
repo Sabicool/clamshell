@@ -73,7 +73,7 @@ ANKI_BRIDGE := $(or $(BRIDGE),../anki/out/3ds/clamshell-bridge/libclamshell_brid
 anki-bridge-check:
 	@test -f "$(ANKI_BRIDGE)" || { echo "No bridge at $(ANKI_BRIDGE): build it with anki/3ds/clamshell-bridge/build-3ds.sh, or pass BRIDGE=" >&2; exit 1; }
 anki: anki-bridge-check
-	$(MAKE) BUILD=build-anki TARGET=clamshell-anki APP_TITLE="Clamshell (Anki backend)" EXTRA_FLAGS=-DCLAMSHELL_ANKI BRIDGE="$(ANKI_BRIDGE)"
+	$(MAKE) BUILD=build-anki TARGET=clamshell-anki APP_TITLE="Clamshell" EXTRA_FLAGS=-DCLAMSHELL_ANKI BRIDGE="$(ANKI_BRIDGE)"
 anki-selftest: anki-bridge-check
 	$(MAKE) BUILD=build-anki-selftest TARGET=clamshell-selftest EXTRA_FLAGS="-DCLAMSHELL_ANKI -DANKI3DS_SELFTEST" BRIDGE="$(ANKI_BRIDGE)"
 
