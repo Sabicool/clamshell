@@ -12,8 +12,9 @@ An Anki-compatible flashcard client for the New Nintendo 3DS. Clamshell is unoff
 - **Same scheduling as desktop.** The scheduler is a line-by-line port of Anki 26.08: FSRS 6, learning steps, fuzz, the load balancer, sibling burying, daily limits and the study queue's ordering. It's checked against Anki itself (see [How it's tested](#how-its-tested)), so a card answered on the 3DS gets the interval desktop would have given it.
 - **Two-way sync** with an Anki sync server, using Anki's own protocol. Reviews, card changes, deck limits and studied-today counts all sync, automatically when Clamshell opens and after you finish studying if you like. Images for the cards you're about to study download automatically.
 - **Cards look like they do on a phone.** HTML and CSS layout (via litehtml), tables, PNG/JPEG/GIF/WebP/SVG images, Image Occlusion, stacked fractions and common MathJax, night mode, and adjustable text size. Cards are presented the way AnkiDroid and AnkiMobile present them, so templates use their small-screen layouts.
-- **Card templates' JavaScript runs** (via QuickJS), so things like Malleus's one-by-one clozes and collapsible resource sections work, driven from the buttons.
-- **Made for the console.** Answer with the face buttons, scroll with the circle pad, and set what L, R, ZL, ZR and ◀ ▶ do, either for every note type or per note type. The touch screen has bury, suspend, flags and mark, a magnifier that redraws part of the card at 2× or 3× so small text and figures are readable, and can become a scratchpad for working things out with the stylus. Closing the lid pauses the answer timer.
+- **Card templates' JavaScript runs** (via QuickJS), so things like Malleus's one-by-one clozes and collapsible resource sections work, driven from the buttons. Emoji (such as the flags on Malleus's country labels) are drawn with bundled Twemoji images.
+- **Quick on the console.** While you read a card, its answer and the next card are prepared in the background (images decoded, scripts run, layout done), and an answer is saved in the background while the next card is already on screen. Images that are slow to load are kept as screen-sized copies the first time they're shown, so they load quickly afterwards; your original images and collection are never changed. If you get ahead of it, the app says "Preparing…" rather than freezing.
+- **Made for the console.** Answer with the face buttons, scroll with the circle pad, and set what L, R, ZL, ZR and ◀ ▶ do, either for every note type or per note type. **Hold ZR for a ring of eight actions** (suspend, mark, bury, flag, undo, scratchpad and so on, all customisable): push the circle pad towards one and let go. The touch screen has bury, suspend, flags and mark, a magnifier that redraws part of the card at 2× or 3× so small text and figures are readable, and can become a scratchpad for working things out with the stylus. Closing the lid pauses the answer timer. The deck list shows when you last synced and whether reviews are waiting to go.
 - **Safe with your data.** It never replaces the server's copy of your collection. If the two sides can't be merged, it will only offer to download the server's copy, and it tells you how many unsynced reviews that would discard.
 
 ## Syncing: why not AnkiWeb?
@@ -25,7 +26,7 @@ Ways to run one:
 - **On your computer while you study**: `tools/run-sync-server.sh` in this repository starts Anki's server on a Mac and prints the address to use (on other systems, `python -m anki.syncserver` does the same; see the manual).
 - **Always on**: on a home server, NAS or Raspberry Pi, with `python -m anki.syncserver` from the `anki` Python package, a container, or on NixOS `services.anki-sync-server`. To sync away from home it needs to be reachable over HTTPS with a real certificate.
 
-The app has never connected to AnkiWeb, and AnkiWeb sign-in isn't included in builds unless the Anki team allows it.
+Published builds don't include AnkiWeb sign-in, and won't unless the Anki team allows it.
 
 ## Getting started
 
@@ -37,7 +38,7 @@ You need a New 3DS or New 2DS XL with the Homebrew Launcher (any custom firmware
 4. **On the 3DS**, open Clamshell from the Homebrew Launcher, choose **Sign in to my sync server**, and enter the address, username and password. It downloads your collection; a large one takes a few minutes over the 3DS's Wi-Fi.
 5. **Check the clock.** The 3DS has no time zone setting, so the app uses the one desktop Anki recorded (Settings → Time zone, marked *auto*). If the time on the deck list is wrong, fix the 3DS's date and time in System Settings; servers refuse to sync when clocks are more than five minutes apart.
 
-Clamshell syncs when it opens and after you finish studying (Settings → Sync automatically changes this), or press **X** on the deck list any time. If it can't reach the server, for example away from home, it says so on the deck list and you can carry on studying. Anything that goes wrong is written to `sdmc:/3ds/clamshell/log.txt`.
+Clamshell syncs when it opens and after you finish studying (Settings → Sync automatically changes this), or press **X** on the deck list any time. If it can't reach the server, for example away from home, it says so on the deck list and you can carry on studying. Anything that goes wrong is written to `sdmc:/3ds/clamshell/log.txt`. For reporting problems, the same folder also has `timing.txt` (how long each step of studying took, including slow images and SD card operations), `net-log.txt` (each sync request's timings) and, if the app ever has to stop, `crash.txt` with the reason.
 
 To just try it without a server, close desktop Anki and copy your `collection.anki2` (and any images, from `collection.media`) into `sdmc:/3ds/clamshell/`. The app opens it directly, but reviews made that way can't be synced back.
 
@@ -48,16 +49,19 @@ To just try it without a server, close desktop Anki and copy your `collection.an
 | Deck list | ↑↓ choose · ◀▶ collapse/expand · L/R page · **A** study · **X** sync · **Y** download a deck's images · **SELECT** settings · **START** quit |
 | Question | **A** show answer · ↑↓ or circle pad scroll · **SELECT** undo · **START** back to decks |
 | Answer | **B** Again · **Y** Hard · **A** Good · **X** Easy, or tap the buttons |
+| The ring | Hold **ZR** (or the button chosen in Settings → Buttons) for a quarter of a second: eight actions appear around the bottom screen. Push the circle pad towards one and let go of ZR to do it; let go with the pad centred to cancel. A quick tap of ZR still does ZR's own job. The eight slots are set in Settings → Buttons like the other buttons, per note type too. |
 | Shoulder buttons and ◀ ▶ | By default: L/R page up/down, ZL sends N to the card (Malleus: next cloze on the front, next resource on the back), ZR shows the sections templates hide behind buttons, ◀ ▶ send ← → (Malleus: hide/reveal one-by-one clozes). Change them in Settings → Buttons, or per note type from **More → Buttons**. A button can do an app action (page, extra sections, undo, menu, scratchpad, bury, suspend, mark, a flag colour) or send any keyboard key to the card. |
 | Touch screen | **Zoom** opens the magnifier. **More**: bury card/note, suspend card/note, flag colours, mark note, scratchpad, zoom, buttons. **SELECT** undoes card actions like answers. |
-| Magnifier | The bottom screen shows the boxed part of the card at 2× or 3× (tap to switch). Drag with the stylus or use the circle pad to move around; **B** closes it. |
+| Magnifier | The bottom screen shows the boxed part of the card at 2× or 3× (tap to switch). Drag with the stylus, or use the circle pad or D-pad to move around; **B** closes it. |
 | Scratchpad | Draw with the stylus; **Clear** wipes it, and it clears itself for each new card. The face buttons still answer, with the intervals shown along the bottom. |
 
 ## Known limitations
 
 - **No Chinese, Japanese or Korean text yet.** The bundled DejaVu fonts don't include those characters, so they show as placeholder boxes.
 - **No audio, no typing in the answer, no card editing**, and animated GIF/WebP images show their first frame.
-- **Buttons inside cards can't be tapped**, because cards are on the top screen, which isn't a touch screen. The keys and *Show extra sections* cover the common cases (Malleus, AnKing).
+- **Buttons inside cards can't be tapped**, because cards are on the top screen, which isn't a touch screen. The keys and *Show extra sections* (which appears only on cards that have such sections) cover the common cases (Malleus, AnKing).
+- **The first showing of an image is slow on a large collection**: finding one file among many thousands in `collection.media` takes the 3DS about two seconds. Each image is cached after that.
+- **Rendering differs from a browser in places**: bordered boxes aren't rounded, semi-bold text may look lighter, and some flexbox layouts aren't supported. `tools/renderdiff.py` puts a card as headless Chrome draws it beside Clamshell's rendering, to find these.
 - **MathJax is approximated**: symbols, Greek, sub- and superscripts, stacked fractions, roots and `\ce{}` work; more complex layouts show as plain text.
 - **Preview filtered decks** are untested (rescheduling filtered decks work).
 - Cards that have never had FSRS memory states computed (rare, usually old suspended cards) show an error when answered. Saving the deck options on desktop recomputes them.
@@ -71,6 +75,7 @@ The scheduling and sync code are compared with the official `anki` 26.08 Python 
 - `tools/synctest.py`: starts Anki's sync server, uploads from "desktop", downloads on the 3DS code, studies and edits on both sides, syncs both, and requires cards, notes, review logs and decks to end up identical. It runs with both the desktop network code and the 3DS's own (mbedTLS) network code.
 - `tools/opstest.py`: bury, suspend, flags and mark, including edge cases, must give the same rows as Anki.
 - `tools/uitest.py`: walks through every screen in a desktop simulator running the real app code.
+- `tools/renderdiff.py`: renders cards with desktop Anki's own template code in headless Chrome (as AnkiMobile/AnkiDroid would show them) and with Clamshell, side by side.
 - `tools/emutest.py`: runs the real 3DS build in the [Azahar](https://azahar-emu.org/) emulator against a local sync server: sign in, download, study, use the menu and scratchpad, sync, and check the reviews reached desktop. `tools/screenshots.py` takes this page's screenshots the same way, from a small demo collection.
 
 ## Building
@@ -105,7 +110,7 @@ That produces `3ds/clamshell.3dsx`. `make -C 3ds selftest` builds the scripted v
 
 Clamshell can also be built on Anki's real backend, compiled for the 3DS, instead of its own C++ port. The collection, scheduling, card rendering and sync are then upstream Anki code, and Clamshell's renderer, scripts, controls, magnifier and scratchpad sit on top. This builds on [Alex Molina's Anki 3DS](https://github.com/AlexMolina08/anki-3ds), which first got Anki's backend running on the console.
 
-- The backend lives in [Sabicool/clamshell-anki](https://github.com/Sabicool/clamshell-anki), a fork of Alex's port with a `3ds/clamshell-bridge` crate added, checked out here as the `anki` submodule. Following Anki's releases stays an ordinary merge there.
+- The backend lives in [Sabicool/clamshell-anki](https://github.com/Sabicool/clamshell-anki), checked out here as the `anki` submodule: Anki's own source (currently 26.09.3) with Alex's 3DS port and a `3ds/clamshell-bridge` crate on top. Its history is Anki's, so following Anki's releases is an ordinary merge from `ankitects/anki`. It also changes the 3DS storage layer for speed (one SD write per saved answer, 32 KB block reads, a write-ahead log kept between sessions) and retries syncs on a lossy Wi-Fi link.
 - To build it (Linux or macOS, with devkitPro's 3ds-dev, Python 3.11+, CMake, protoc and rustup):
 
 ```bash
@@ -126,7 +131,7 @@ make -C 3ds anki
 
   `setup.sh` installs Rust nightly and `cargo-3ds` and builds mbedTLS and curl; `build-3ds.sh` compiles Anki's backend into `anki/out/3ds/clamshell-bridge/libclamshell_bridge.a` (a first build takes a while); `make` links `3ds/clamshell-anki.3dsx`, which shows as "Clamshell (Anki backend)" in the Homebrew Launcher and uses the same `sdmc:/3ds/clamshell/` folder as the normal build. `BRIDGE=path/to/libclamshell_bridge.a` points it at a bridge built elsewhere. CI builds it on every push too.
 - `app/engine.h` is the seam: `engine_anki.cpp` talks to the bridge, `engine_cpp.cpp` to the C++ port, and the rest of the app is the same for both.
-- In the Azahar emulator (New 3DS mode), the backend build signs in, downloads a 17,000-card collection, studies, undoes, buries, flags, marks and syncs, with reviews arriving on desktop. Rating a card and seeing the next takes about 0.17 s there, against about 0.1 s for the C++ build. It's about 21 MB, against 10 MB, and needs a New 3DS.
+- The backend build is used day to day on a New 3DS with a 17,000-card collection: once a session is warm, an answer saves in about 70 ms and the next card is already on screen. It's about 22 MB, against 10 MB, and needs a New 3DS. In the Azahar emulator it signs in, downloads, studies, undoes, buries, flags, marks and syncs, with reviews arriving on desktop.
 
 ## How it works
 
