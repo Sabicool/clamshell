@@ -288,7 +288,8 @@ void App::build_rows() {
             collapsed = !collapsed;
         if (collapsed && d.has_children && !hidden) collapsed_names.push_back(d.full_name);
         if (hidden) continue;
-        rows_.push_back({d.id, d.name, d.full_name, d.depth, d.has_children, collapsed && d.has_children, d.counts});
+        rows_.push_back({d.id, d.name, d.full_name, d.depth, d.has_children, collapsed && d.has_children, d.counts,
+                         d.filtered});
     }
     if (sel_ >= (int)rows_.size()) sel_ = std::max(0, (int)rows_.size() - 1);
 }
@@ -360,6 +361,10 @@ bool App::frame(const Input& in) {
                 undo();
                 break;
             }
+            if ((in.down & K_Y) || (in.touch_down && hit({20, 150, 280, 40}, in.tx, in.ty))) {
+                open_deck_menu(deck_id_, Mode::Done);  // e.g. study ahead
+                break;
+            }
             if (in.down & (K_A | K_B | K_START) || in.touch_down) {
                 build_rows();
                 mode_ = Mode::Decks;
@@ -368,6 +373,8 @@ bool App::frame(const Input& in) {
             break;
         case Mode::Settings: on_settings(in); break;
         case Mode::Buttons: on_buttons(in); break;
+        case Mode::DeckMenu: on_deck_menu(in); break;
+        case Mode::Optimise: on_optimise(in); break;
         case Mode::Message:
             if (in.down & (K_A | K_B) || in.touch_down) {
                 mode_ = message_return_;
@@ -709,12 +716,12 @@ void App::on_decks(const Input& in) {
 
     Button study{{10, 150, 145, 44}, "Study", "", "A"};
     Button sync{{165, 150, 145, 44}, "Sync", "", "X"};
-    Button media{{10, 200, 145, 32}, "Get images", "", "Y"};
+    Button media{{10, 200, 145, 32}, "Deck…", "", "Y"};
     Button sett{{165, 200, 145, 32}, "Settings", "", "SEL"};
     auto touched = [&](const Button& b) { return in.touch_down && hit(b.r, in.tx, in.ty); };
     if (((in.down & K_A) || touched(study)) && n) start_review(rows_[sel_].id);
     else if ((in.down & K_X) || touched(sync)) sync_flow();
-    else if (((in.down & K_Y) || touched(media)) && n) media_flow(rows_[sel_].id, false);
+    else if (((in.down & K_Y) || touched(media)) && n) open_deck_menu(rows_[sel_].id, Mode::Decks);
     else if ((in.down & K_SELECT) || touched(sett)) {
         setting_sel_ = 0;
         mode_ = Mode::Settings;
@@ -820,8 +827,363 @@ void App::draw_decks() {
     }
     button(bottom, fonts_, {{10, 150, 145, 44}, "Study", "", "A"}, settings_.night);
     button(bottom, fonts_, {{165, 150, 145, 44}, "Sync", "", "X", t.good}, settings_.night);
-    button(bottom, fonts_, {{10, 200, 145, 32}, "Get images", "", "Y", t.hard}, settings_.night);
+    button(bottom, fonts_, {{10, 200, 145, 32}, "Deck…", "", "Y", t.hard}, settings_.night);
     button(bottom, fonts_, {{165, 200, 145, 32}, "Settings", "", "SEL", t.hard}, settings_.night);
+}
+
+// ---------------------------------------------------------------- deck menu
+
+void App::select_deck(int64_t id) {
+    for (size_t i = 0; i < rows_.size(); i++)
+        if (rows_[i].id == id) {
+            sel_ = (int)i;
+            const int visible = 8;
+            if (sel_ < list_scroll_) list_scroll_ = sel_;
+            if (sel_ >= list_scroll_ + visible) list_scroll_ = sel_ - visible + 1;
+        }
+}
+
+void App::open_deck_menu(int64_t deck_id, Mode ret) {
+    deck_menu_deck_ = deck_id;
+    deck_menu_return_ = ret;
+    deck_menu_name_ = eng()->deck_name(deck_id);
+    bool filtered = false, any_filtered = false;
+    for (const DeckEntry& d : eng()->decks()) {
+        if (d.filtered) any_filtered = true;
+        if (d.id == deck_id) filtered = d.filtered;
+    }
+    auto remembered = [&](const char* id, int def) {
+        auto it = menu_values_.find(id);
+        return it == menu_values_.end() ? def : it->second;
+    };
+    std::vector<MenuItem> m;
+    if (filtered) {
+        m.push_back({"rebuild", "Rebuild this filtered deck",
+                     "Gathers this filtered deck's cards again with its search, as Rebuild does on desktop."});
+        m.push_back({"empty", "Empty this filtered deck", "Returns its cards to their own decks."});
+    } else {
+        m.push_back({"ahead", "Study ahead", "Review cards due in the next few days (a Custom Study Session deck, "
+                     "as on desktop). Their next intervals are worked out from today.",
+                     remembered("ahead", 1), 1, 30, 1, "days", "day"});
+        m.push_back({"cram", "Cram", "Go through this deck's cards in random order without changing when they're "
+                     "next due (a Custom Study Session deck).",
+                     remembered("cram", 100), 20, 2000, 20, "cards", "card"});
+        m.push_back({"forgot", "Review forgotten cards", "Again the cards you pressed Again on in the last few days.",
+                     remembered("forgot", 1), 1, 30, 1, "days", "day"});
+        m.push_back({"more_new", "More new cards today", "Raise today's new card limit for this deck.",
+                     remembered("more_new", 10), 5, 500, 5, "", "", true});
+        m.push_back({"more_review", "More reviews today", "Raise today's review limit for this deck.",
+                     remembered("more_review", 50), 10, 2000, 10, "", "", true});
+        m.push_back({"preview", "Preview new cards", "See cards added recently, without scheduling them.",
+                     remembered("preview", 1), 1, 30, 1, "days", "day"});
+    }
+    m.push_back({"optimise_today", "Optimise images: today's cards",
+                 "Makes a quick-loading copy of every image on the cards due today, with a progress bar. Do it in "
+                 "the morning and the day's reviews never wait on the SD card. Copies stay on this 3DS only; "
+                 "your collection is untouched."});
+    m.push_back({"optimise_deck", "Optimise images: the whole deck",
+                 "The same for every card in the deck. A big deck can take a long time; B stops, and what's done "
+                 "stays done."});
+    m.push_back({"get_images", "Download missing images",
+                 "Fetches this deck's images that aren't on the SD card yet from the sync server."});
+    if (any_filtered) {
+        m.push_back({"rebuild_all", "Rebuild all filtered decks", "Rebuilds every filtered deck in the collection."});
+        m.push_back({"empty_all", "Empty all filtered decks",
+                     "Returns the cards of every filtered deck to their own decks."});
+    }
+    deck_menu_ = m;
+    deck_menu_sel_ = 0;
+    deck_menu_scroll_ = 0;
+    mode_ = Mode::DeckMenu;
+    dirty = true;
+}
+
+std::string App::menu_value_text(const MenuItem& it) const {
+    if (it.max <= 0) return "";
+    std::string n = (it.plus ? "+" : "") + std::to_string(it.value);
+    if (!it.unit.empty()) n += " " + (it.value == 1 ? it.unit1 : it.unit);
+    return "‹ " + n + " ›";
+}
+
+void App::on_deck_menu(const Input& in) {
+    int n = (int)deck_menu_.size();
+    if (in.down & (K_B | K_START) || !n || (in.touch_down && hit({20, 200, 280, 32}, in.tx, in.ty))) {
+        build_rows();
+        mode_ = deck_menu_return_ == Mode::Done ? Mode::Done : Mode::Decks;
+        dirty = true;
+        return;
+    }
+    if (in.down & K_DOWN) deck_menu_sel_ = (deck_menu_sel_ + 1) % n;
+    if (in.down & K_UP) deck_menu_sel_ = (deck_menu_sel_ + n - 1) % n;
+    const int visible = 9;
+    // touch: the rows on the top screen can't be touched; the bottom has the buttons
+    MenuItem& it = deck_menu_[deck_menu_sel_];
+    int delta = (in.down & K_RIGHT) ? 1 : (in.down & K_LEFT) ? -1 : 0;
+    if (in.down & K_R) delta = 5;
+    if (in.down & K_L) delta = -5;
+    if (delta && it.max > 0) {
+        it.value = std::clamp(it.value + delta * it.step, it.min, it.max);
+        menu_values_[it.id] = it.value;
+    }
+    if (deck_menu_sel_ < deck_menu_scroll_) deck_menu_scroll_ = deck_menu_sel_;
+    if (deck_menu_sel_ >= deck_menu_scroll_ + visible) deck_menu_scroll_ = deck_menu_sel_ - visible + 1;
+    bool go = (in.down & K_A) || (in.touch_down && hit({20, 150, 280, 44}, in.tx, in.ty));
+    if (go) {
+        MenuItem chosen = it;
+        run_deck_menu_item(chosen);
+    }
+    dirty = true;
+}
+
+void App::run_deck_menu_item(const MenuItem& it) {
+    int64_t deck = deck_menu_deck_;
+    std::string err;
+    auto back_to_decks = [&] {
+        build_rows();
+        select_deck(deck);
+        mode_ = Mode::Decks;
+    };
+    if (it.id == "rebuild" || it.id == "empty") {
+        progress(it.id == "rebuild" ? "Rebuilding…" : "Emptying…", deck_menu_name_);
+        int cards = 0;
+        bool ok = it.id == "rebuild" ? eng()->rebuild_filtered(deck, cards, err) : eng()->empty_filtered(deck, err);
+        back_to_decks();
+        if (!ok) show_message(it.id == "rebuild" ? "Couldn't rebuild" : "Couldn't empty", err, Mode::Decks);
+        else if (it.id == "rebuild")
+            status_ = deck_menu_name_ + ": rebuilt, " + std::to_string(cards) + (cards == 1 ? " card" : " cards");
+        else
+            status_ = deck_menu_name_ + ": emptied";
+    } else if (it.id == "rebuild_all" || it.id == "empty_all") {
+        filtered_all(it.id == "rebuild_all");
+    } else if (it.id == "optimise_today" || it.id == "optimise_deck") {
+        start_optimise(deck, deck_menu_name_, it.id == "optimise_deck");
+    } else if (it.id == "get_images") {
+        back_to_decks();
+        media_flow(deck, false);
+    } else {
+        CustomStudy cs;
+        cs.value = it.value;
+        cs.kind = it.id == "ahead"       ? CustomStudy::Ahead
+                  : it.id == "cram"      ? CustomStudy::Cram
+                  : it.id == "forgot"    ? CustomStudy::Forgotten
+                  : it.id == "more_new"  ? CustomStudy::MoreNew
+                  : it.id == "more_review" ? CustomStudy::MoreReviews
+                                           : CustomStudy::Preview;
+        progress("Custom study…", deck_menu_name_);
+        int64_t study = deck;
+        if (!eng()->custom_study(deck, cs, study, err)) {
+            back_to_decks();
+            show_message("Custom study", err, Mode::Decks);
+            return;
+        }
+        build_rows();
+        select_deck(study);
+        start_review(study);
+    }
+}
+
+void App::filtered_all(bool rebuild) {
+    progress(rebuild ? "Rebuilding filtered decks…" : "Emptying filtered decks…", "");
+    int decks = 0, cards = 0;
+    std::string errors;
+    for (const DeckEntry& d : eng()->decks()) {
+        if (!d.filtered) continue;
+        std::string err;
+        int n = 0;
+        bool ok = rebuild ? eng()->rebuild_filtered(d.id, n, err) : eng()->empty_filtered(d.id, err);
+        if (ok) {
+            decks++;
+            cards += n;
+        } else {
+            errors += d.full_name + ": " + err + "\n";
+        }
+    }
+    build_rows();
+    mode_ = Mode::Decks;
+    std::string done = rebuild ? "Rebuilt " + std::to_string(decks) + (decks == 1 ? " deck, " : " decks, ") +
+                                     std::to_string(cards) + (cards == 1 ? " card" : " cards")
+                               : "Emptied " + std::to_string(decks) + (decks == 1 ? " filtered deck" : " filtered decks");
+    if (!errors.empty()) show_message(done, errors, Mode::Decks);
+    else status_ = done;
+}
+
+void App::draw_deck_menu() {
+    const Theme& t = theme(settings_.night);
+    top.resize(400, 240, t.bg);
+    draw_header(top, fit(fonts_, deck_menu_name_, 15, 360), "");
+    const int visible = 9;
+    for (int i = 0; i < visible && deck_menu_scroll_ + i < (int)deck_menu_.size(); i++) {
+        const MenuItem& it = deck_menu_[deck_menu_scroll_ + i];
+        int y = 29 + i * 23;
+        bool sel = deck_menu_scroll_ + i == deck_menu_sel_;
+        if (sel) top.fill_round_rect(10, y, 380, 22, 6, t.accent);
+        uint32_t tc = sel ? t.accent_text : t.text;
+        text(top, fonts_, 20, (float)y + 3, it.label, 14, tc);
+        std::string v = menu_value_text(it);
+        if (!v.empty()) text(top, fonts_, 380 - text_w(fonts_, v, 14), (float)y + 3, v, 14, tc);
+    }
+    if ((int)deck_menu_.size() > visible) {
+        int n = (int)deck_menu_.size();
+        int bar_h = 23 * visible * visible / n;
+        int bar_y = 29 + (23 * visible - bar_h) * deck_menu_scroll_ / std::max(1, n - visible);
+        top.fill_round_rect(393, bar_y, 3, bar_h, 1, t.border);
+    }
+    bottom.resize(320, 240, t.bg);
+    if (!deck_menu_.empty()) paragraph(bottom, fonts_, 12, 10, 296, deck_menu_[deck_menu_sel_].help, 13, t.text);
+    const MenuItem& it = deck_menu_[deck_menu_sel_];
+    std::string action = it.max > 0 ? (it.id.rfind("more_", 0) == 0 ? "Add and study" : "Start") : "Go";
+    button(bottom, fonts_, {{20, 150, 280, 44}, action, "", "A"}, settings_.night);
+    button(bottom, fonts_, {{20, 200, 280, 32}, "Back", "", "B", t.hard}, settings_.night);
+    if (it.max > 0) text(bottom, fonts_, 12, 130, "◀ ▶ change   L R by more", 12, t.dim);
+}
+
+// ---------------------------------------------------------------- optimise images
+
+static bool is_image_name(const std::string& n) {
+    size_t dot = n.rfind('.');
+    if (dot == std::string::npos) return false;
+    std::string ext = n.substr(dot + 1);
+    for (auto& c : ext) c = (char)tolower((unsigned char)c);
+    for (const char* e : {"png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"})
+        if (ext == e) return true;
+    return false;
+}
+
+void App::start_optimise(int64_t deck_id, const std::string& name, bool whole_deck) {
+    if (g_image_cache_dir.empty()) {
+        show_message("Optimise images", "There's no image cache folder on this device.", Mode::Decks);
+        return;
+    }
+    auto job = std::make_shared<OptimiseJob>();
+    job->deck = name;
+    job->whole_deck = whole_deck;
+    job->started_ms = pf_.local_clock_ms();
+    optimise_ = job;
+    optimise_drawn_ = -2;
+    mode_ = Mode::Optimise;
+    dirty = true;
+    Engine* e = eng();
+    std::string dir = media_dir_;
+    // which images: asked of the collection on worker_, then made on prep_
+    // (decoding needs its big stack)
+    worker_.submit([this, e, job, deck_id, whole_deck, dir] {
+        std::vector<std::string> names;
+        try {
+            if (whole_deck) {
+                names = e->deck_media_names(deck_id);
+            } else {
+                std::string err;
+                if (e->start(deck_id, err)) names = e->media_names(e->todays_card_ids(5000));
+            }
+        } catch (const std::exception&) {
+        }
+        std::vector<std::string> images;
+        std::set<std::string> seen;
+        for (auto& n : names)
+            if (is_image_name(n) && seen.insert(n).second) images.push_back(n);
+        // Images not on the SD card are left out with one listing of the folder:
+        // looking for each would take seconds apiece on a 3DS.
+        if (!images.empty()) {
+            auto missing = missing_files(images, dir);
+            std::set<std::string> gone(missing.begin(), missing.end());
+            images.erase(std::remove_if(images.begin(), images.end(), [&](auto& n) { return gone.count(n) > 0; }),
+                         images.end());
+            job->missing = (int)gone.size();
+        }
+        job->total = (int)images.size();
+        prep_.submit([job, images, dir] {
+            for (const std::string& n : images) {
+                if (job->cancel) break;
+                int r = cache_media_image(dir, n);
+                if (r == 1) job->made++;
+                else if (r == 0) job->had++;
+                else job->failed++;
+                job->done++;
+            }
+            job->finished = true;
+        });
+    });
+}
+
+void App::on_optimise(const Input& in) {
+    auto job = optimise_;
+    if (!job) {
+        mode_ = Mode::Decks;
+        return;
+    }
+    if ((in.down & K_B) || (in.touch_down && hit({20, 150, 280, 50}, in.tx, in.ty))) {
+        job->cancel = true;
+        dirty = true;
+    }
+    if (job->finished) {
+        optimise_.reset();
+        int made = job->made, had = job->had, failed = job->failed, total = job->total, done = job->done;
+        int secs = (int)((pf_.local_clock_ms() - job->started_ms) / 1000);
+        std::string body;
+        int missing = job->missing;
+        if (total == 0 && !missing) {
+            body = job->whole_deck ? "This deck's cards have no images." : "Today's cards have no images.";
+        } else {
+            body = std::to_string(made) + (made == 1 ? " image" : " images") + " optimised";
+            if (had) body += ", " + std::to_string(had) + " already done";
+            body += ".";
+            if (failed) body += " " + std::to_string(failed) + " couldn't be read.";
+            if (missing)
+                body += " " + std::to_string(missing) + (missing == 1 ? " isn't" : " aren't") +
+                        " on the SD card yet: Download missing images, in the deck menu, fetches them.";
+            if (done < total) body += "\n\nStopped after " + std::to_string(done) + " of " + std::to_string(total) + ".";
+            body += "\n\nTook " + (secs >= 60 ? std::to_string(secs / 60) + " min " : std::string()) +
+                    std::to_string(secs % 60) + " s.";
+        }
+        build_rows();
+        show_message(job->cancel ? "Optimising stopped" : "Images optimised", body, Mode::Decks);
+        return;
+    }
+    // redraw as it moves on (and each second, for the time)
+    int now = job->done * 1000 + (int)((pf_.local_clock_ms() - job->started_ms) / 1000) % 1000;
+    if (now != optimise_drawn_) {
+        optimise_drawn_ = now;
+        dirty = true;
+    }
+}
+
+void App::draw_optimise() {
+    const Theme& t = theme(settings_.night);
+    auto job = optimise_;
+    top.resize(400, 240, t.bg);
+    bottom.resize(320, 240, t.bg);
+    if (!job) return;
+    text_centered(top, fonts_, {0, 40, 400, 30}, "Optimising images", 20, t.text, FACE_SANS_BOLD);
+    text_centered(top, fonts_, {20, 72, 360, 20},
+                  fit(fonts_, job->deck + (job->whole_deck ? " · whole deck" : " · today's cards"), 14, 360), 14,
+                  t.dim);
+    int total = job->total, done = job->done;
+    Rect bar{40, 110, 320, 18};
+    top.fill_round_rect(bar.x, bar.y, bar.w, bar.h, 9, t.panel);
+    top.fill_round_rect(bar.x, bar.y, bar.w, 1, 0, t.panel);
+    std::string line;
+    if (total < 0) {
+        line = "Finding the images…";
+    } else {
+        int w = total ? bar.w * done / total : bar.w;
+        if (w > 0) top.fill_round_rect(bar.x, bar.y, std::max(w, 18), bar.h, 9, t.accent);
+        line = std::to_string(done) + " of " + std::to_string(total);
+        int64_t el = pf_.local_clock_ms() - job->started_ms;
+        if (done >= 3 && done < total) {
+            int64_t left = el * (total - done) / done / 1000;
+            line += "  ·  about " + (left >= 60 ? std::to_string(left / 60) + " min" : std::to_string(left) + " s") +
+                    " left";
+        }
+    }
+    text_centered(top, fonts_, {0, 136, 400, 20}, line, 15, t.text);
+    std::string counts = std::to_string((int)job->made) + " made  ·  " + std::to_string((int)job->had) +
+                         " already done" + (job->missing ? "  ·  " + std::to_string((int)job->missing) + " not on the SD card" : "");
+    text_centered(top, fonts_, {0, 160, 400, 20}, counts, 13, t.dim);
+    paragraph(bottom, fonts_, 16, 16, 288,
+              "You can close the lid; it carries on when you open it. What's done stays done if you stop.", 13,
+              t.dim);
+    button(bottom, fonts_, {{20, 150, 280, 50}, job->cancel ? "Stopping…" : "Stop", "", "B", t.hard},
+           settings_.night);
 }
 
 // ---------------------------------------------------------------- review
@@ -965,6 +1327,8 @@ void App::present_card(const std::string& err) {
     dirty = true;
     has_extra_ = has_hidden_sections(rendered_.answer);
     start_answer_ahead();
+    // templates that go straight to the back (AnKing's autoflip for one-by-one clozes)
+    if (script_ && script_->take_answer_request()) show_answer();
 }
 
 CardViewOptions App::view_options() const {
@@ -1520,7 +1884,10 @@ void App::run_action(const std::string& a) {
         cancel_prefetch();
         if (answer_shown_) prefetch_due_ = true;
         bool changed = script_->key(a.substr(4));
-        if (changed) {
+        bool flip = script_->take_answer_request() && !answer_shown_;  // e.g. Malleus, once all are revealed
+        if (flip) {
+            show_answer();
+        } else if (changed) {
             current_html_ = script_->html();
             int keep = scroll_;
             render_current();
@@ -1849,14 +2216,16 @@ void App::draw_ring() {
             if (d < r_in - 1 || d > r_out + pop + 1) continue;
             float ang = std::atan2(dx, -dy);  // 0 up, clockwise
             if (ang < 0) ang += 2 * (float)M_PI;
-            int sector = ((int)std::floor((ang + eighth / 2) / eighth)) % 8;
+            // turned by half a wedge, so the top wedge (both sides of 0°) is one span
+            float turned = std::fmod(ang + eighth / 2, 2 * (float)M_PI);
+            int sector = std::min(7, (int)std::floor(turned / eighth));
             bool sel = sector == ring_sel_;
             float outer = r_out + (sel ? pop * ease : 0);
             float inner = r_in + (sel ? pop * ease * 0.4f : 0);
             float radial = std::min(std::min(d - inner, outer - d) + 0.5f, 1.0f);
             if (radial <= 0) continue;
             // distance (in pixels along the arc) to the nearest wedge boundary
-            float off = ang + eighth / 2 - sector * eighth;
+            float off = turned - sector * eighth;
             float to_edge = std::min(off, eighth - off) * d;
             float gap = std::min(to_edge - 1.5f, 1.0f);
             if (gap <= 0) continue;
@@ -2137,6 +2506,7 @@ void App::draw_done() {
     paragraph(top, fonts_, 40, 115, 320, msg, 15, t.dim);
     bottom.resize(320, 240, t.bg);
     button(bottom, fonts_, {{20, 90, 280, 50}, "Back to decks", "", "A"}, settings_.night);
+    button(bottom, fonts_, {{20, 150, 280, 40}, "Study ahead, cram…", "", "Y", t.hard}, settings_.night);
 }
 
 // ---------------------------------------------------------------- settings
@@ -2203,9 +2573,13 @@ void App::on_settings(const Input& in) {
         case 9:
             if (activate)
                 show_message("About " APP_NAME,
-                             "An unofficial, Anki-compatible client, not made by the Anki team. Scheduling is a port of Anki 26.08 (FSRS, load balancer, "
-                             "fuzz) verified against the real engine.\n\nUses SQLite, zstd, mbedTLS, litehtml, "
-                             "QuickJS, stb, nanosvg, nlohmann/json and DejaVu fonts.",
+                             std::string("An unofficial, Anki-compatible client, not made by the Anki team. ") +
+                                 (std::string(eng()->name()) == "Anki backend"
+                                      ? "It runs Anki's own backend (Anki 26.09.4) for scheduling, card rendering and sync."
+                                      : "Scheduling is a port of Anki 26.08 (FSRS, load balancer, fuzz) verified against "
+                                        "the real engine.") +
+                                 "\n\nUses SQLite, zstd, mbedTLS, litehtml, QuickJS, stb, nanosvg, nlohmann/json, "
+                                 "Twemoji and DejaVu fonts.",
                              Mode::Settings);
             break;
     }
@@ -2301,6 +2675,8 @@ void App::draw() {
         case Mode::Done: draw_done(); break;
         case Mode::Settings: draw_settings(); break;
         case Mode::Buttons: draw_buttons(); break;
+        case Mode::DeckMenu: draw_deck_menu(); break;
+        case Mode::Optimise: draw_optimise(); break;
         case Mode::Message: draw_message(); break;
         case Mode::ConfirmDownload: {
             const Theme& t = theme(settings_.night);

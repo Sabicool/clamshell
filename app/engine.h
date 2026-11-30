@@ -23,7 +23,16 @@ struct DeckEntry {
     int depth = 0;
     bool has_children = false;
     bool collapsed = false;  // as saved in the collection
+    bool filtered = false;
     DeckCounts counts;
+};
+
+// Anki's Custom Study: more new cards or reviews today (in the deck itself), or a
+// "Custom Study Session" filtered deck of cards due ahead, forgotten, new or crammed.
+struct CustomStudy {
+    enum Kind { MoreNew, MoreReviews, Forgotten, Ahead, Preview, Cram } kind = Ahead;
+    int value = 1;          // cards for MoreNew, MoreReviews, Cram; days otherwise
+    std::string cram = "all";  // Cram: "all" (no rescheduling), "due", "new" or "review"
 };
 
 struct StudyCard {
@@ -74,7 +83,7 @@ public:
 
     // studying one deck
     virtual bool start(int64_t deck_id, std::string& err) = 0;
-    virtual std::vector<int64_t> todays_card_ids() = 0;  // for fetching their images
+    virtual std::vector<int64_t> todays_card_ids(int limit = 200) = 0;  // for fetching their images
     // The card to show now, rendered, with today's counts and the id of the
     // card likely to come after it (0 if none).
     // prepared_id: a card the app already rendered (from render()); if it comes
@@ -87,6 +96,24 @@ public:
     virtual bool undo(bool& was_answer, std::string& err) = 0;
     // updates card.flags / card.marked
     virtual bool card_action(CardAction a, int flag, StudyCard& card, std::string& err) = 0;
+
+    // filtered decks and custom study (Anki's backend only)
+    virtual bool rebuild_filtered(int64_t deck_id, int& cards, std::string& err) {
+        (void)deck_id, (void)cards;
+        err = "Filtered decks can only be rebuilt in Clamshell's Anki-backend build.";
+        return false;
+    }
+    virtual bool empty_filtered(int64_t deck_id, std::string& err) {
+        (void)deck_id;
+        err = "Filtered decks can only be emptied in Clamshell's Anki-backend build.";
+        return false;
+    }
+    // study_deck: the deck to study afterwards
+    virtual bool custom_study(int64_t deck_id, const CustomStudy& cs, int64_t& study_deck, std::string& err) {
+        (void)deck_id, (void)cs, (void)study_deck;
+        err = "Custom study needs Clamshell's Anki-backend build.";
+        return false;
+    }
 
     // media
     virtual std::vector<std::string> media_names(const std::vector<int64_t>& card_ids) = 0;

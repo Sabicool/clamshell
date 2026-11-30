@@ -2,7 +2,7 @@
 
 An Anki-compatible flashcard client for the New Nintendo 3DS. Clamshell is unofficial: it works with your [Anki](https://apps.ankiweb.net/) collection, but isn't made by the Anki team. It runs Anki's own backend (the Rust code at the heart of desktop Anki, compiled for the 3DS), so your collection is scheduled, rendered and synced by Anki itself; Clamshell adds an interface made for the console and a card renderer that shows cards' HTML, CSS, images, MathJax and template JavaScript.
 
-**Status: alpha (0.4.0).** It works day to day on a New 3DS, but expect rough edges, and keep backups of your collection as you would with any new client. It needs a New 3DS or New 2DS XL.
+**Status: alpha (0.5.0).** It works day to day on a New 3DS, but expect rough edges, and keep backups of your collection as you would with any new client. It needs a New 3DS or New 2DS XL.
 
 <p align="center"><img src="docs/screenshots/overview.png" alt="Deck list, a card with a stacked fraction, a card with an image, and night mode" width="100%"></p>
 <p align="center"><img src="docs/screenshots/features.png" alt="The More menu, the stylus scratchpad, the magnifier and button settings" width="100%"></p>
@@ -13,28 +13,29 @@ An Anki-compatible flashcard client for the New Nintendo 3DS. Clamshell is unoff
 - **Two-way sync** with an Anki sync server, using Anki's own protocol. Reviews, card changes, deck limits and studied-today counts all sync, automatically when Clamshell opens and after you finish studying if you like. Images for the cards you're about to study download automatically.
 - **Cards look like they do on a phone.** HTML and CSS layout (via litehtml), tables, PNG/JPEG/GIF/WebP/SVG images, Image Occlusion, stacked fractions and common MathJax, night mode, and adjustable text size. Cards are presented the way AnkiDroid and AnkiMobile present them, so templates use their small-screen layouts.
 - **Card templates' JavaScript runs** (via QuickJS), so things like Malleus's one-by-one clozes and collapsible resource sections work, driven from the buttons. Emoji (such as the flags on Malleus's country labels) are drawn with bundled Twemoji images.
-- **Quick on the console.** While you read a card, its answer and the next card are prepared in the background (images decoded, scripts run, layout done), and an answer is saved in the background while the next card is already on screen. Images that are slow to load are kept as screen-sized copies the first time they're shown, so they load quickly afterwards; your original images and collection are never changed. If you get ahead of it, the app says "Preparing…" rather than freezing.
+- **Custom study and filtered decks**, as on desktop: study ahead, cram, review forgotten cards, raise today's limits, preview new cards, and rebuild or empty filtered decks one at a time or all at once.
+- **Quick on the console.** While you read a card, its answer and the next card are prepared in the background (images decoded, scripts run, layout done), and an answer is saved in the background while the next card is already on screen. Images that are slow to load are kept as screen-sized copies the first time they're shown, so they load quickly afterwards; **Optimise images** in the deck menu does the same for every image on today's cards (or a whole deck) in one go, with a progress bar, so a morning's optimising keeps the day's reviews quick. Your original images and collection are never changed. If you get ahead of it, the app says "Preparing…" rather than freezing.
 - **Made for the console.** Answer with the face buttons, scroll with the circle pad, and set what L, R, ZL, ZR and ◀ ▶ do, either for every note type or per note type. **Hold ZR for a ring of eight actions** (suspend, mark, bury, flag, undo, scratchpad and so on, all customisable): push the circle pad towards one and let go. The touch screen has bury, suspend, flags and mark, a magnifier that redraws part of the card at 2× or 3× so small text and figures are readable, and can become a scratchpad for working things out with the stylus. Closing the lid pauses the answer timer. The deck list shows when you last synced and whether reviews are waiting to go.
 - **Safe with your data.** It never replaces the server's copy of your collection. If the two sides can't be merged, it will only offer to download the server's copy, and it tells you how many unsynced reviews that would discard.
 
-## Syncing: why not AnkiWeb?
+## Syncing and AnkiWeb
 
-AnkiWeb's [terms](https://ankiweb.net/account/terms) only allow Anki's own apps (desktop Anki, AnkiMobile, AnkiDroid and AnkiUniversal) to sync with it, so this app syncs with a **self-hosted sync server** instead. That server is part of Anki itself ([manual](https://docs.ankiweb.net/sync-server.html)), and desktop Anki, AnkiDroid and AnkiMobile can all use it in place of AnkiWeb, so all your devices stay in step.
+Clamshell syncs with Anki's own sync code, the same code desktop Anki uses, so technically it can sync with AnkiWeb directly, and it does so reliably in the developer's personal build. But AnkiWeb's [terms](https://ankiweb.net/account/terms) only allow Anki's own apps (desktop Anki, AnkiMobile, AnkiDroid and AnkiUniversal) to use it, so **the published download syncs with a self-hosted sync server** and won't sign in to AnkiWeb. That server is part of Anki itself ([manual](https://docs.ankiweb.net/sync-server.html)), and desktop Anki, AnkiDroid and AnkiMobile can all use it in place of AnkiWeb, so all your devices stay in step.
 
 Ways to run one:
 
 - **On your computer while you study**: `tools/run-sync-server.sh` in this repository starts Anki's server on a Mac and prints the address to use (on other systems, `python -m anki.syncserver` does the same; see the manual).
 - **Always on**: on a home server, NAS or Raspberry Pi, with `python -m anki.syncserver` from the `anki` Python package, a container, or on NixOS `services.anki-sync-server`. To sync away from home it needs to be reachable over HTTPS with a real certificate.
 
-Published builds don't include AnkiWeb sign-in, and won't unless the Anki team allows it.
+AnkiWeb sign-in will come to the published download only if the Anki team allows it.
 
 ## Getting started
 
 You need a New 3DS or New 2DS XL with the Homebrew Launcher (any custom firmware set-up, e.g. from [3ds.hacks.guide](https://3ds.hacks.guide/)). The original 3DS and 2DS don't have the memory or speed for Anki's backend.
 
 1. **Install the app.** Download `clamshell.3dsx` from the [latest release](https://github.com/Sabicool/clamshell/releases) and copy it to `sdmc:/3ds/` on the SD card.
-2. **Start a sync server** (see above) and note its address, e.g. `http://192.168.1.20:8080/`, plus the username and password you gave it.
-3. **Move desktop Anki to it.** Preferences → Syncing → Self-hosted sync server → paste the address, then sync and sign in. The first time, choose **Upload to server**. To go back to AnkiWeb later, clear that field and sync again.
+2. **Start a sync server** (see [Syncing and AnkiWeb](#syncing-and-ankiweb)) and note its address, e.g. `http://192.168.1.20:8080/`, plus the username and password you gave it.
+3. **Move desktop Anki to it.** Preferences → Syncing → Self-hosted sync server → paste the address, then sync and sign in. The first time, choose **Upload to server**. Your other devices then sync with it instead of AnkiWeb (AnkiDroid and AnkiMobile have the same setting). To go back to AnkiWeb later, clear that field and sync again.
 4. **On the 3DS**, open Clamshell from the Homebrew Launcher, choose **Sign in to my sync server**, and enter the address, username and password. It downloads your collection; a large one takes a few minutes over the 3DS's Wi-Fi.
 5. **Check the clock.** The 3DS has no time zone setting, so the app uses the one desktop Anki recorded (Settings → Time zone, marked *auto*). If the time on the deck list is wrong, fix the 3DS's date and time in System Settings; servers refuse to sync when clocks are more than five minutes apart.
 
@@ -46,7 +47,8 @@ To just try it without a server, close desktop Anki and copy your `collection.an
 
 | Where | Buttons |
 |---|---|
-| Deck list | ↑↓ choose · ◀▶ collapse/expand · L/R page · **A** study · **X** sync · **Y** download a deck's images · **SELECT** settings · **START** quit |
+| Deck list | ↑↓ choose · ◀▶ collapse/expand · L/R page · **A** study · **X** sync · **Y** deck menu · **SELECT** settings · **START** quit |
+| Deck menu (**Y**) | Custom study: study ahead, cram, forgotten cards, more new cards or reviews today, preview new cards (◀▶ sets how many). For filtered decks: rebuild and empty, one or all. **Optimise images** for today's cards or the whole deck, and download missing images. Also on the *Congratulations* screen when a deck is finished. |
 | Question | **A** show answer · ↑↓ or circle pad scroll · **SELECT** undo · **START** back to decks |
 | Answer | **B** Again · **Y** Hard · **A** Good · **X** Easy, or tap the buttons |
 | The ring | Hold **ZR** (or the button chosen in Settings → Buttons) for a quarter of a second: eight actions appear around the bottom screen. Push the circle pad towards one and let go of ZR to do it; let go with the pad centred to cancel. A quick tap of ZR still does ZR's own job. The eight slots are set in Settings → Buttons like the other buttons, per note type too. |
@@ -60,7 +62,7 @@ To just try it without a server, close desktop Anki and copy your `collection.an
 - **No Chinese, Japanese or Korean text yet.** The bundled DejaVu fonts don't include those characters, so they show as placeholder boxes.
 - **No audio, no typing in the answer, no card editing**, and animated GIF/WebP images show their first frame.
 - **Buttons inside cards can't be tapped**, because cards are on the top screen, which isn't a touch screen. The keys and *Show extra sections* (which appears only on cards that have such sections) cover the common cases (Malleus, AnKing).
-- **The first showing of an image is slow on a large collection**: finding one file among many thousands in `collection.media` takes the 3DS about two seconds. Each image is cached after that.
+- **The first showing of an image is slow on a large collection**: finding one file among many thousands in `collection.media` takes the 3DS about two seconds. Each image is cached after that, and **Optimise images** (deck menu) caches a day's images ahead of time.
 - **Rendering differs from a browser in places**: bordered boxes aren't rounded, semi-bold text may look lighter, and some flexbox layouts aren't supported. `tools/renderdiff.py` puts a card as headless Chrome draws it beside Clamshell's rendering, to find these.
 - **MathJax is approximated**: symbols, Greek, sub- and superscripts, stacked fractions, roots and `\ce{}` work; more complex layouts show as plain text.
 - The 3DS's maths library can, in rare edge cases, round an interval one day differently from desktop, as AnkiDroid's can.

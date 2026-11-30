@@ -548,6 +548,24 @@ std::shared_ptr<Image> qoi_decode(const std::vector<uint8_t>& d) {
     return img;
 }
 
+// where an image's copy lives: 256 small folders, so finding one is quick on FAT
+std::string cache_path(const std::string& name, std::string* dir_out = nullptr) {
+    uint64_t h = fnv1a(name);
+    char sub[8], file[24];
+    snprintf(sub, sizeof sub, "%02x", (unsigned)(h >> 56));
+    snprintf(file, sizeof file, "%016llx", (unsigned long long)h);
+    std::string dir = g_image_cache_dir + "/" + sub;
+    if (dir_out) *dir_out = dir;
+    return dir + "/" + file + ".qoi";
+}
+
+void make_cache_dir(const std::string& dir) {
+    static std::mutex dirs_lock;
+    static std::set<std::string> made;
+    std::lock_guard<std::mutex> l(dirs_lock);
+    if (made.insert(dir).second) mkdir(dir.c_str(), 0777);
+}
+
 std::vector<uint8_t> read_all(const std::string& path) {
     std::vector<uint8_t> buf;
     if (FILE* f = fopen(path.c_str(), "rb")) {
@@ -579,12 +597,8 @@ std::shared_ptr<Image> load_media_image(const std::string& media_dir, const std:
     // changed images new names.)
     std::string cached;
     if (!g_image_cache_dir.empty() && media_dir != "" && name.rfind("clamshell-emoji", 0) != 0) {
-        uint64_t h = fnv1a(name);
-        char sub[8], file[24];
-        snprintf(sub, sizeof sub, "%02x", (unsigned)(h >> 56));
-        snprintf(file, sizeof file, "%016llx", (unsigned long long)h);
-        std::string dir = g_image_cache_dir + "/" + sub;
-        cached = dir + "/" + file + ".qoi";
+        std::string dir;
+        cached = cache_path(name, &dir);
         try {
             std::vector<uint8_t> data = read_all(cached);
             if (!data.empty()) img = qoi_decode(data);
@@ -595,10 +609,7 @@ std::shared_ptr<Image> load_media_image(const std::string& media_dir, const std:
             g_images.put(key, img);
             return img;
         }
-        static std::mutex dirs_lock;
-        static std::set<std::string> made;
-        std::lock_guard<std::mutex> l(dirs_lock);
-        if (made.insert(dir).second) mkdir(dir.c_str(), 0777);
+        make_cache_dir(dir);
     }
     auto t0 = std::chrono::steady_clock::now();
     try {
@@ -637,6 +648,35 @@ std::shared_ptr<Image> load_media_image(const std::string& media_dir, const std:
 }
 
 void clear_media_image_cache() { g_images.clear(); }
+
+int cache_media_image(const std::string& media_dir, const std::string& name) {
+    if (g_image_cache_dir.empty() || media_dir.empty()) return -1;
+    std::string dir, cached = cache_path(name, &dir);
+    if (FILE* f = fopen(cached.c_str(), "rb")) {
+        fclose(f);
+        return 0;
+    }
+    make_cache_dir(dir);
+    std::shared_ptr<Image> img;
+    try {
+        img = decode_file(media_dir + "/" + name, name);
+        if (!img) return -1;
+        std::vector<uint8_t> data = qoi_encode(*img, 0);
+        img.reset();
+        std::string tmp = cached + ".tmp";  // never a half-written copy, if the power goes
+        FILE* f = fopen(tmp.c_str(), "wb");
+        if (!f) return -1;
+        bool ok = fwrite(data.data(), 1, data.size(), f) == data.size();
+        ok = fclose(f) == 0 && ok;
+        if (!ok || rename(tmp.c_str(), cached.c_str()) != 0) {
+            remove(tmp.c_str());
+            return -1;
+        }
+        return 1;
+    } catch (const std::bad_alloc&) {
+        return -1;
+    }
+}
 
 bool has_hidden_sections(const std::string& html) {
     // the selectors REVEAL_CSS opens

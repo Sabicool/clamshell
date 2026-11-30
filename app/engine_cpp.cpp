@@ -67,6 +67,7 @@ public:
             e.depth = (int)std::count(d->name.begin(), d->name.end(), '\x1f');
             e.has_children = has_children;
             e.collapsed = d->common.boolean(1);
+            e.filtered = d->filtered;
             e.counts = counts[d->id];
             out.push_back(e);
         }
@@ -90,7 +91,11 @@ public:
         deck_undo_.clear();
         return true;
     }
-    std::vector<int64_t> todays_card_ids() override { return queue_ ? queue_->card_ids() : std::vector<int64_t>{}; }
+    std::vector<int64_t> todays_card_ids(int limit) override {
+        std::vector<int64_t> ids = queue_ ? queue_->card_ids() : std::vector<int64_t>{};
+        if ((int)ids.size() > limit) ids.resize(limit);
+        return ids;
+    }
 
     std::optional<StudyCard> next(DeckCounts& counts, int64_t& next_id, std::string&, int64_t) override {
         next_id = 0;

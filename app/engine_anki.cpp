@@ -102,6 +102,7 @@ public:
             e.depth = std::max(0, d.value("level", 1) - 1);
             e.has_children = d.value("has_children", false);
             e.collapsed = d.value("collapsed", false);
+            e.filtered = d.value("filtered", false);
             e.counts.new_count = d.value("new", 0u);
             e.counts.learn_count = d.value("learn", 0u);
             e.counts.review_count = d.value("review", 0u);
@@ -118,8 +119,8 @@ public:
     bool start(int64_t deck_id, std::string& err) override {
         return !failed(call("set_deck", {{"id", deck_id}}), err);
     }
-    std::vector<int64_t> todays_card_ids() override {
-        json r = call("queue_ids", {{"limit", 200}});
+    std::vector<int64_t> todays_card_ids(int limit) override {
+        json r = call("queue_ids", {{"limit", limit}});
         if (!r.contains("ids")) return {};
         return r["ids"].get<std::vector<int64_t>>();
     }
@@ -164,6 +165,24 @@ public:
         if (failed(r, err)) return false;
         card.flags = r.value("flags", card.flags);
         card.marked = r.value("marked", card.marked);
+        return true;
+    }
+
+    bool rebuild_filtered(int64_t deck_id, int& cards, std::string& err) override {
+        json r = call("rebuild_filtered", {{"id", deck_id}});
+        if (failed(r, err)) return false;
+        cards = r.value("cards", 0);
+        return true;
+    }
+    bool empty_filtered(int64_t deck_id, std::string& err) override {
+        return !failed(call("empty_filtered", {{"id", deck_id}}), err);
+    }
+    bool custom_study(int64_t deck_id, const CustomStudy& cs, int64_t& study_deck, std::string& err) override {
+        static const char* kinds[] = {"new", "review", "forgot", "ahead", "preview", "cram"};
+        json r = call("custom_study",
+                      {{"deck_id", deck_id}, {"kind", kinds[cs.kind]}, {"value", cs.value}, {"cram", cs.cram}});
+        if (failed(r, err)) return false;
+        study_deck = r.value("deck_id", deck_id);
         return true;
     }
 

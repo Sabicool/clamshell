@@ -167,7 +167,10 @@ int main(int argc, char** argv) {
         } else if (cmd == "frames") {
             int n = 1;
             ss >> n;
-            for (int i = 0; i < n; i++) app.frame(idle);
+            for (int i = 0; i < n; i++) {  // at the console's pace, so background work moves on
+                app.frame(idle);
+                std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            }
         } else if (cmd == "shot") {
             std::string name;
             ss >> name;

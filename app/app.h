@@ -76,7 +76,7 @@ struct Settings {
     void save(const std::string& path) const;
 };
 
-enum class Mode { Setup, Decks, Review, Done, Settings, Message, ConfirmDownload, Buttons };
+enum class Mode { Setup, Decks, Review, Done, Settings, Message, ConfirmDownload, Buttons, DeckMenu, Optimise };
 
 class App {
 public:
@@ -155,6 +155,7 @@ private:
         bool has_children;
         bool collapsed;
         DeckCounts counts;
+        bool filtered = false;
     };
     std::vector<DeckRow> rows_;
     std::vector<int64_t> collapsed_local_;
@@ -306,6 +307,43 @@ private:
     void sync_after_studying();
     void full_download_flow();
     void media_flow(int64_t deck_id, bool quiet);
+
+    // the deck menu (Y): custom study, filtered decks, images
+    struct MenuItem {
+        std::string id, label, help;
+        int value = 0, min = 0, max = 0, step = 1;  // max > 0: ◀ ▶ change value
+        std::string unit, unit1;                    // "days", "day"
+        bool plus = false;                          // shown as "+10"
+    };
+    std::vector<MenuItem> deck_menu_;
+    int deck_menu_sel_ = 0, deck_menu_scroll_ = 0;
+    int64_t deck_menu_deck_ = 0;
+    std::string deck_menu_name_;
+    Mode deck_menu_return_ = Mode::Decks;
+    std::map<std::string, int> menu_values_;  // what was chosen last time
+    void open_deck_menu(int64_t deck_id, Mode ret);
+    void on_deck_menu(const Input& in);
+    void draw_deck_menu();
+    void run_deck_menu_item(const MenuItem& it);
+    std::string menu_value_text(const MenuItem& it) const;
+    void select_deck(int64_t id);
+    void filtered_all(bool rebuild);
+
+    // Optimise images: screen-sized copies of every image a deck's cards use,
+    // made in the background with a progress bar, so studying later never
+    // waits on the SD card for them
+    struct OptimiseJob {
+        std::atomic<int> total{-1}, done{0}, made{0}, had{0}, failed{0}, missing{0};
+        std::atomic<bool> cancel{false}, finished{false};
+        std::string deck;
+        bool whole_deck = false;
+        int64_t started_ms = 0;
+    };
+    std::shared_ptr<OptimiseJob> optimise_;
+    int optimise_drawn_ = -2;
+    void start_optimise(int64_t deck_id, const std::string& name, bool whole_deck);
+    void on_optimise(const Input& in);
+    void draw_optimise();
     void fetch_media(const std::vector<std::string>& names, bool quiet);
     void start_review(int64_t deck_id);
     void next_card();

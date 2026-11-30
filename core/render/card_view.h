@@ -40,6 +40,9 @@ extern RenderTimes g_render_times;
 std::shared_ptr<Image> load_media_image(const std::string& media_dir, const std::string& name);
 // Decodes the images a card's HTML refers to, so showing it later is quick.
 void preload_media_images(const std::string& media_dir, const std::string& html);
+// Makes sure an image has its screen-sized copy in g_image_cache_dir (Optimise
+// images): 0 it had one, 1 made now, -1 not an image or couldn't be read.
+int cache_media_image(const std::string& media_dir, const std::string& name);
 // Where screen-sized copies of slow images are kept ("" for none), and how they
 // are written (set by the app to write on a background thread; else at once).
 extern std::string g_image_cache_dir;
