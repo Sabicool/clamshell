@@ -32,7 +32,8 @@ function writeStyle(id, m){ const s = [...m].filter(([k,v]) => v !== '' && v != 
 
 class Event { constructor(type, init){ init = init || {}; this.type = type; this.bubbles = init.bubbles !== false; this.defaultPrevented = false; this._stop = false; Object.assign(this, init); }
   preventDefault(){ this.defaultPrevented = true; } stopPropagation(){ this._stop = true; } stopImmediatePropagation(){ this._stop = true; } }
-class KeyboardEvent extends Event {} class MouseEvent extends Event {} class CustomEvent extends Event { constructor(t, i){ super(t, i); this.detail = (i||{}).detail; } }
+class KeyboardEvent extends Event { constructor(t, i){ super(t, Object.assign({ key: '', code: '', ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, repeat: false }, i)); } }
+class MouseEvent extends Event { constructor(t, i){ super(t, Object.assign({ button: 0, clientX: 0, clientY: 0, ctrlKey: false, shiftKey: false, altKey: false, metaKey: false }, i)); } } class CustomEvent extends Event { constructor(t, i){ super(t, i); this.detail = (i||{}).detail; } }
 
 class EventTargetBase {
   addEventListener(t, f){ if (typeof f !== 'function' && !(f && f.handleEvent)) return; const k = this._key(); if (!listeners.has(k)) listeners.set(k, {}); const m = listeners.get(k); (m[t] = m[t] || []).push(f); }
@@ -126,8 +127,16 @@ class HTMLElement extends Node_ {
   after(...n){ const nx = this.nextSibling; for (const x of n) this.parentNode && this.parentNode.insertBefore(typeof x === 'string' ? document.createTextNode(x) : x, nx); }
   replaceWith(...n){ this.before(...n); this.remove(); }
   click(){ this.dispatchEvent(new MouseEvent('click', { bubbles: true })); } focus(){} blur(){} scrollIntoView(){} scrollTo(){} scrollBy(){}
-  getBoundingClientRect(){ return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }; } getClientRects(){ return []; }
-  get offsetHeight(){ return 0; } get offsetWidth(){ return 0; } get clientHeight(){ return 0; } get clientWidth(){ return 0; } get scrollHeight(){ return 0; } get scrollTop(){ return 0; } set scrollTop(v){}
+  // There is no layout here, so sizes are rough: zero for what's hidden (templates
+  // test offsetWidth === 0 for that, e.g. AnKing's one-by-one), otherwise from the text.
+  _shown(){ let n = this, top = false; for (; n && n.nodeType === 1; n = n.parentNode) { const tg = n.tagName;
+    if (tg === 'SCRIPT' || tg === 'STYLE' || tg === 'TEMPLATE' || n.hasAttribute('hidden')) return false;
+    const d = n.style && n.style.display; if (d === 'none') return false; if (tg === 'HTML') top = true; } return top; }
+  _w(){ return this._shown() ? Math.max(1, Math.min(400, (this.textContent || '').length * 8)) : 0; }
+  _h(){ return this._shown() ? 20 * Math.max(1, Math.ceil(((this.textContent || '').length * 8) / 400)) : 0; }
+  getBoundingClientRect(){ const w = this._w(), h = this._h(); return { x: 0, y: 0, top: 0, left: 0, right: w, bottom: h, width: w, height: h }; }
+  getClientRects(){ return this._shown() ? [this.getBoundingClientRect()] : []; }
+  get offsetHeight(){ return this._h(); } get offsetWidth(){ return this._w(); } get clientHeight(){ return 0; } get clientWidth(){ return 0; } get scrollHeight(){ return 0; } get scrollTop(){ return 0; } set scrollTop(v){}
 }
 class DocumentFragment extends HTMLElement {}
 
@@ -180,6 +189,9 @@ Object.assign(g, {
   MutationObserver: class { observe(){} disconnect(){} takeRecords(){ return []; } }, ResizeObserver: class { observe(){} unobserve(){} disconnect(){} },
   IntersectionObserver: class { observe(){} unobserve(){} disconnect(){} },
   performance: { now(){ return clock; } }, onShownHook: [], onUpdateHook: [],
+  // Anki desktop's bridge: templates that flip to the back themselves (one-by-one
+  // clozes once all are revealed, AnKing's autoflip) call pycmd("ans")
+  pycmd(cmd){ if (cmd === 'ans') g.__wantAnswer = true; return false; },
   console: { log: (...a) => N.log(a.map(String).join(' ')), info: (...a) => N.log(a.map(String).join(' ')), debug(){},
     warn: (...a) => N.log('warn: ' + a.map(String).join(' ')), error: (...a) => N.log('error: ' + a.map(String).join(' ')) },
 });
@@ -484,6 +496,20 @@ void CardScript::run_scripts(bool first) {
     m.set_deadline(1500);
     m.eval(first ? "__afterScripts(true); __runTimers(500);" : "__afterScripts(false); __runTimers(500);", "after", log_);
     sync_storage_out();
+    // asking for the answer counts only on the question side
+    bool asked = take_flag();
+    if (first) wants_answer_ = asked;
+}
+
+bool CardScript::take_flag() {
+    if (!impl_ || !impl_->ctx) return false;
+    JSValue g = JS_GetGlobalObject(impl_->ctx);
+    JSValue v = JS_GetPropertyStr(impl_->ctx, g, "__wantAnswer");
+    bool set = JS_ToBool(impl_->ctx, v) > 0;
+    if (set) JS_SetPropertyStr(impl_->ctx, g, "__wantAnswer", JS_FALSE);
+    JS_FreeValue(impl_->ctx, v);
+    JS_FreeValue(impl_->ctx, g);
+    return set;
 }
 
 std::string CardScript::show_answer(const std::string& body_html) {
@@ -540,6 +566,7 @@ bool CardScript::key(const std::string& spec) {
     impl_->set_deadline(1000);
     impl_->eval(js, "key", log_);
     sync_storage_out();
+    if (take_flag()) wants_answer_ = true;
     return impl_->dom.version != before;
 }
 

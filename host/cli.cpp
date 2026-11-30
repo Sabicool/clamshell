@@ -337,9 +337,11 @@ int main(int argc, char** argv) {
                 p = q + 1;
             }
         }
+        if (js && qs.take_answer_request()) printf("question asks for the answer\n");
         size_t qlog = qs.log().size();
         std::string ahtml = js ? qs.show_answer(r.answer) : r.answer;
         if (js && qs.log().size() > qlog) fprintf(stderr, "[js answer]\n%s", qs.log().c_str() + qlog);
+        if (js && getenv("ANKI3DS_JS_AEVAL")) fprintf(stderr, "[eval answer] %s\n", qs.eval(getenv("ANKI3DS_JS_AEVAL")).c_str());
         view.render(ahtml, r.css, r.ord, opt);
         view.canvas().save_png(prefix + "-a.png");
         if (js && getenv("ANKI3DS_KEYS")) {
