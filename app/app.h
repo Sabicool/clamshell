@@ -357,6 +357,8 @@ private:
     int64_t pending_card_ = 0;
     void undo();
     void show_message(const std::string& title, const std::string& body, Mode ret);
+    void show_error(const std::string& title, const std::string& raw, Mode ret);
+    void log_line(const std::string& title, const std::string& body);
     std::vector<ui::Button> review_buttons();
     int max_scroll() const;
     int64_t utc_ms();

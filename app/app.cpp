@@ -1,3 +1,4 @@
+#include "errors.h"
 #include "app.h"
 
 #include <mutex>
@@ -390,8 +391,14 @@ bool App::frame(const Input& in) {
     return true;
 }
 
-void App::show_message(const std::string& title, const std::string& body, Mode ret) {
-    // Keep a log on the SD card so problems can be reported.
+// A sync/network error: the plain version on screen, the original in log.txt
+void App::show_error(const std::string& title, const std::string& raw, Mode ret) {
+    std::string plain = plain_error(raw, settings_.endpoint);
+    if (plain != raw) log_line(title + " (details)", raw);
+    show_message(title, plain, ret);
+}
+
+void App::log_line(const std::string& title, const std::string& body) {
     if (FILE* f = fopen((pf_.data_dir() + "/log.txt").c_str(), "ab")) {
         time_t now = (time_t)(pf_.local_clock_ms() / 1000);
         char ts[32];
@@ -401,6 +408,11 @@ void App::show_message(const std::string& title, const std::string& body, Mode r
         fprintf(f, "[%s] %s: %s\n", ts, title.c_str(), body.c_str());
         fclose(f);
     }
+}
+
+void App::show_message(const std::string& title, const std::string& body, Mode ret) {
+    // Kept on the SD card so problems can be reported; not About, which names the account
+    if (title.compare(0, 6, "About ") != 0) log_line(title, body);
     message_title_ = title;
     message_body_ = body;
     message_return_ = ret;
@@ -473,7 +485,11 @@ void App::login_flow(bool custom_server) {
         if (!pf_.keyboard("Sync server URL (e.g. http://192.168.1.20:8080/)",
                           endpoint == "https://sync.ankiweb.net/" ? "http://" : endpoint, false, url))
             return;
-        endpoint = url;
+        std::string why;
+        if (!normalise_server_url(url, endpoint, why)) {
+            show_message("Check the address", why, eng()->is_open() ? Mode::Settings : Mode::Setup);
+            return;
+        }
     } else {
         endpoint = "https://sync.ankiweb.net/";
     }
@@ -489,7 +505,10 @@ void App::login_flow(bool custom_server) {
     std::string key, final_endpoint;
     if (!eng()->login(endpoint, user, pass, key, final_endpoint, err)) {
         pf_.net_down();
-        show_message("Sign-in failed", err, eng()->is_open() ? Mode::Settings : Mode::Setup);
+        std::string prev = settings_.endpoint;
+        settings_.endpoint = endpoint;  // so the message names the server just tried
+        show_error("Sign-in failed", err, eng()->is_open() ? Mode::Settings : Mode::Setup);
+        settings_.endpoint = prev;
         return;
     }
     settings_.endpoint = final_endpoint;
@@ -569,11 +588,12 @@ void App::sync_flow(bool automatic) {
             break;
         default:
             if (automatic) {
-                status_ = "Couldn't sync: " + r.error;
+                status_ = "Couldn't sync: " + plain_error(r.error, settings_.endpoint);
+                log_line("Sync failed", r.error);
                 mode_ = Mode::Decks;
                 build_rows();
             } else {
-                show_message("Sync failed", r.error, Mode::Decks);
+                show_error("Sync failed", r.error, Mode::Decks);
             }
     }
     dirty = true;
@@ -605,7 +625,7 @@ void App::full_download_flow() {
     bool ok = eng()->full_download(settings_.endpoint, settings_.hkey, col_path_, on_bytes, err);
     pf_.net_down();
     if (!ok) {
-        show_message("Download failed", err, eng()->is_open() ? Mode::Decks : Mode::Setup);
+        show_error("Download failed", err, eng()->is_open() ? Mode::Decks : Mode::Setup);
         return;
     }
     open_collection();
@@ -639,7 +659,7 @@ void App::fetch_media(const std::vector<std::string>& names, bool quiet) {
     });
     pf_.net_down();
     if (quiet) return;  // study anyway; missing images just don't show
-    if (!ok) show_message("Image download stopped", err, Mode::Decks);
+    if (!ok) show_error("Image download stopped", err, Mode::Decks);
     else
         show_message("Images",
                      "Downloaded " + std::to_string(res.downloaded) + " files." +
@@ -2527,12 +2547,23 @@ void App::on_settings(const Input& in) {
         case 9:
             if (activate)
                 show_message("About " APP_NAME,
-                             std::string("An unofficial, Anki-compatible client, not made by the Anki team. ") +
+                             std::string("Version " ANKI3DS_VERSION_LABEL ". ") +
+                                 (settings_.hkey.empty()
+                                      ? std::string("Not signed in.")
+                                      : "Syncs with " +
+                                            (settings_.endpoint == "https://sync.ankiweb.net/"
+                                                 ? std::string("AnkiWeb")
+                                                 : server_host(settings_.endpoint)) +
+                                            (settings_.username.empty() ? "" : " as " + settings_.username) + ".") +
+                                 "\n\nLogs for bug reports: " + pf_.data_dir() +
+                                 "/ (log.txt, timing.txt, net-log.txt). Report problems at "
+                                 "github.com/Sabicool/clamshell/issues\n\n"
+                                 "Unofficial: not made by the Anki team. " +
                                  (std::string(eng()->name()) == "Anki backend"
-                                      ? "It runs Anki's own backend (Anki 26.09.4) for scheduling, card rendering and sync."
+                                      ? "Runs Anki's own backend (Anki 26.09.4) for scheduling and sync."
                                       : "Scheduling is a port of Anki 26.08 (FSRS, load balancer, fuzz) verified against "
                                         "the real engine.") +
-                                 "\n\nUses SQLite, zstd, mbedTLS, litehtml, QuickJS, stb, nanosvg, nlohmann/json, "
+                                 "\fUses SQLite, zstd, mbedTLS, litehtml, QuickJS, stb, nanosvg, nlohmann/json, "
                                  "Twemoji and DejaVu fonts.",
                              Mode::Settings);
             break;
@@ -2607,13 +2638,23 @@ void App::draw_settings() {
 
 // ---------------------------------------------------------------- message
 
+// A body may end in "\f" plus small print, shown under the OK button.
 void App::draw_message() {
     const Theme& t = theme(settings_.night);
+    size_t ff = message_body_.find('\f');
+    std::string body = message_body_.substr(0, ff);
     top.resize(400, 240, t.bg);
     text_centered(top, fonts_, {0, 30, 400, 30}, message_title_, 20, t.text, FACE_SANS_BOLD);
-    paragraph(top, fonts_, 30, 75, 340, message_body_, 14, t.text);
+    // Long messages get a smaller size rather than running off the screen
+    if (paragraph(top, fonts_, 30, 75, 340, body, 14, t.text) > 236) {
+        top.resize(400, 240, t.bg);
+        text_centered(top, fonts_, {0, 22, 400, 30}, message_title_, 20, t.text, FACE_SANS_BOLD);
+        paragraph(top, fonts_, 24, 60, 352, body, 12, t.text);
+    }
     bottom.resize(320, 240, t.bg);
     button(bottom, fonts_, {{20, 90, 280, 50}, "OK", "", "A"}, settings_.night);
+    if (ff != std::string::npos)
+        paragraph(bottom, fonts_, 24, 160, 272, message_body_.substr(ff + 1), 11, t.dim);
 }
 
 void App::draw() {
