@@ -3,6 +3,7 @@ tools/.venv/
 *.anki2
 *.anki2-*
 *.3dsx
+*.cia
 *.smdh
 *.elf
 .DS_Store

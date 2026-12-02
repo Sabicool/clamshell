@@ -380,7 +380,10 @@ std::shared_ptr<Image> decode_webp(const std::vector<uint8_t>& buf) {
     return img;
 }
 
+thread_local long t_file_bytes = -1;  // size of the file decode_file last read, -1 if it couldn't
+
 std::shared_ptr<Image> decode_file(const std::string& path, const std::string& name) {
+    t_file_bytes = -1;
     bool svg = name.size() > 4 && strcasecmp(name.c_str() + name.size() - 4, ".svg") == 0;
     if (svg) {
         // Image Occlusion masks are SVG; rasterise them with nanosvg.
@@ -405,6 +408,7 @@ std::shared_ptr<Image> decode_file(const std::string& path, const std::string& n
         fseek(f, 0, SEEK_END);
         long sz = ftell(f);
         fseek(f, 0, SEEK_SET);
+        t_file_bytes = sz;
         if (sz > 12 && sz < 8 * 1024 * 1024) {
             buf.resize((size_t)sz);
             if (fread(buf.data(), 1, buf.size(), f) != buf.size()) buf.clear();
@@ -433,7 +437,7 @@ std::shared_ptr<Image> decode_file(const std::string& path, const std::string& n
 
 std::string g_image_cache_dir;
 double g_image_cache_min_ms = 300;
-void (*g_image_cache_write)(const std::string& path, std::vector<uint8_t> data) = nullptr;
+void (*g_image_cache_write)(const std::string& path, std::shared_ptr<const Image> img) = nullptr;
 
 namespace {
 
@@ -445,15 +449,40 @@ uint64_t fnv1a(const std::string& s) {
     return h;
 }
 
-void put32(std::vector<uint8_t>& o, uint32_t v) {
+template <class Out>
+void put32(Out& o, uint32_t v) {
     for (int i = 3; i >= 0; i--) o.push_back((uint8_t)(v >> (i * 8)));
 }
+
+// Writes straight to a file through a small buffer: a copy of a big image is
+// megabytes, and the 3DS's heap often has no single block that size free.
+struct FileOut {
+    FILE* f;
+    uint8_t buf[16384];
+    size_t n = 0;
+    bool ok = true;
+    explicit FileOut(FILE* file) : f(file) {}
+    void push_back(uint8_t b) {
+        buf[n++] = b;
+        if (n == sizeof buf) flush();
+    }
+    void flush() {
+        if (n && fwrite(buf, 1, n, f) != n) ok = false;
+        n = 0;
+    }
+    int end() { return 0; }
+    void insert(int, std::initializer_list<uint8_t> bytes) {
+        for (uint8_t b : bytes) push_back(b);
+    }
+    void insert(int, const char* a, const char* b) {
+        while (a != b) push_back((uint8_t)*a++);
+    }
+};
 uint32_t get32(const uint8_t* p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 
 // QOI (https://qoiformat.org), RGBA; preceded by our magic and the original's size
-std::vector<uint8_t> qoi_encode(const Image& img, uint64_t source_size) {
-    std::vector<uint8_t> o;
-    o.reserve(img.px.size() * 2 + 64);
+template <class Out>
+void qoi_encode_to(const Image& img, uint64_t source_size, Out& o) {
     o.insert(o.end(), CACHE_MAGIC, CACHE_MAGIC + 4);
     put32(o, (uint32_t)(source_size >> 32));
     put32(o, (uint32_t)source_size);
@@ -503,7 +532,37 @@ std::vector<uint8_t> qoi_encode(const Image& img, uint64_t source_size) {
         pr = r, pg = g, pb = b, pa = a;
     }
     o.insert(o.end(), {0, 0, 0, 0, 0, 0, 0, 1});
+}
+
+std::vector<uint8_t> qoi_encode(const Image& img, uint64_t source_size) {
+    std::vector<uint8_t> o;
+    qoi_encode_to(img, source_size, o);
     return o;
+}
+
+// Stands in for the copy of an image that's on the SD card but can't be shown
+// (too big, or a format we can't read), so it isn't looked for again: on a 3DS
+// each look in collection.media costs about two seconds.
+const char CACHE_UNREADABLE[4] = {'C', 'L', 'I', '0'};
+
+// The copy is written whole under a temporary name, then renamed, so a power
+// cut never leaves half a copy. False if it couldn't be written.
+bool write_cache_file_impl(const Image& img, const std::string& path) {
+    struct stat st;
+    if (stat(path.c_str(), &st) == 0) return true;  // already there (FAT's rename won't replace it)
+    std::string tmp = path + ".tmp";
+    FILE* f = fopen(tmp.c_str(), "wb");
+    if (!f) return false;
+    auto out = std::make_unique<FileOut>(f);
+    if (img.w == 0) out->insert(0, CACHE_UNREADABLE, CACHE_UNREADABLE + 4);  // see CACHE_UNREADABLE
+    else qoi_encode_to(img, 0, *out);
+    out->flush();
+    bool ok = fclose(f) == 0 && out->ok;
+    if (!ok || rename(tmp.c_str(), path.c_str()) != 0) {
+        remove(tmp.c_str());
+        return false;
+    }
+    return true;
 }
 
 std::shared_ptr<Image> qoi_decode(const std::vector<uint8_t>& d) {
@@ -610,6 +669,10 @@ std::shared_ptr<Image> load_media_image(const std::string& media_dir, const std:
         cached = cache_path(name, &dir);
         try {
             std::vector<uint8_t> data = read_all(cached);
+            if (data.size() == 4 && memcmp(data.data(), CACHE_UNREADABLE, 4) == 0) {
+                g_images.put(key, nullptr);  // known not to be showable
+                return nullptr;
+            }
             if (!data.empty()) img = qoi_decode(data);
         } catch (const std::bad_alloc&) {
             img = nullptr;
@@ -628,25 +691,15 @@ std::shared_ptr<Image> load_media_image(const std::string& media_dir, const std:
     }
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     // slow to load: keep a screen-sized copy for next time (written in the background)
-    if (img && ms >= g_image_cache_min_ms && !cached.empty()) {
-        try {
-            std::vector<uint8_t> data = qoi_encode(*img, 0);
-            if (g_image_cache_write) {
-                g_image_cache_write(cached, std::move(data));
-            } else if (FILE* f = fopen(cached.c_str(), "wb")) {
-                fwrite(data.data(), 1, data.size(), f);
-                fclose(f);
-            }
-        } catch (const std::bad_alloc&) {
-        }
+    long bytes = t_file_bytes;
+    // slow to load: keep a screen-sized copy for next time, or note that it can't
+    // be shown (it's on the card, so that won't change), both written in the background
+    if (!cached.empty() && (img ? ms >= g_image_cache_min_ms : bytes > 0)) {
+        std::shared_ptr<const Image> keep = img ? img : std::make_shared<Image>();
+        if (g_image_cache_write) g_image_cache_write(cached, keep);
+        else write_cache_file_impl(*keep, cached);
     }
     if (ms > 300 && g_slow_image_log) {
-        long bytes = 0;
-        if (FILE* f = fopen(key.c_str(), "rb")) {
-            fseek(f, 0, SEEK_END);
-            bytes = ftell(f);
-            fclose(f);
-        }
         char line[400];
         snprintf(line, sizeof line, "slow image: %s, %ld KB, %s, %.0f ms", name.c_str(), bytes / 1024,
                  img ? (std::to_string(img->w) + "x" + std::to_string(img->h) + " kept").c_str() : "not shown", ms);
@@ -657,6 +710,8 @@ std::shared_ptr<Image> load_media_image(const std::string& media_dir, const std:
 }
 
 void clear_media_image_cache() { g_images.clear(); }
+
+bool write_cache_file(const Image& img, const std::string& path) { return write_cache_file_impl(img, path); }
 
 int cache_media_image(const std::string& media_dir, const std::string& name) {
     if (g_image_cache_dir.empty() || media_dir.empty()) return -1;
@@ -669,19 +724,11 @@ int cache_media_image(const std::string& media_dir, const std::string& name) {
     std::shared_ptr<Image> img;
     try {
         img = decode_file(media_dir + "/" + name, name);
-        if (!img) return -1;
-        std::vector<uint8_t> data = qoi_encode(*img, 0);
-        img.reset();
-        std::string tmp = cached + ".tmp";  // never a half-written copy, if the power goes
-        FILE* f = fopen(tmp.c_str(), "wb");
-        if (!f) return -1;
-        bool ok = fwrite(data.data(), 1, data.size(), f) == data.size();
-        ok = fclose(f) == 0 && ok;
-        if (!ok || rename(tmp.c_str(), cached.c_str()) != 0) {
-            remove(tmp.c_str());
+        if (!img) {
+            if (t_file_bytes > 0) write_cache_file_impl(Image(), cached);  // there but unshowable: don't look again
             return -1;
         }
-        return 1;
+        return write_cache_file_impl(*img, cached) ? 1 : -1;
     } catch (const std::bad_alloc&) {
         return -1;
     }

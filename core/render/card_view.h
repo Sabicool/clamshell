@@ -47,7 +47,9 @@ int cache_media_image(const std::string& media_dir, const std::string& name);
 // are written (set by the app to write on a background thread; else at once).
 extern std::string g_image_cache_dir;
 extern double g_image_cache_min_ms;  // only images slower than this are kept (300)
-extern void (*g_image_cache_write)(const std::string& path, std::vector<uint8_t> data);
+extern void (*g_image_cache_write)(const std::string& path, std::shared_ptr<const Image> img);
+// Writes an image's copy at path (an empty Image notes one that can't be shown); false on failure.
+bool write_cache_file(const Image& img, const std::string& path);
 // Called (from any thread) for each image that took over 300 ms to read and decode.
 extern void (*g_slow_image_log)(const char* line);
 // Whether a card's HTML has sections that "Show extra sections" (reveal_hidden) would open.
