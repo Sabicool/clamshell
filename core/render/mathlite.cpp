@@ -2,7 +2,9 @@
 
 #include <cctype>
 #include <cstring>
+#include <algorithm>
 #include <map>
+#include <vector>
 
 namespace anki {
 
@@ -55,6 +57,28 @@ std::string escape(char c) {
     }
 }
 
+// Spacing as MathJax gives it: relations get a wider gap than binary operators.
+const char* const REL_SP = "\u2004";  // three-per-em
+const char* const BIN_SP = "\u2005";  // four-per-em
+
+bool is_relation(const std::string& name) {
+    static const char* r[] = {"ge", "geq", "geqslant", "le", "leq", "leqslant", "neq", "ne", "approx", "sim",
+                              "simeq", "equiv", "propto", "ll", "gg", "gt", "lt", "in", "notin", "subset",
+                              "to", "rightarrow", "leftarrow", "gets", "leftrightarrow", "Rightarrow",
+                              "Leftarrow", "Leftrightarrow", "implies", "iff", "rightleftharpoons",
+                              "longrightarrow", "mapsto", "perp", "parallel", "mid"};
+    for (const char* x : r)
+        if (name == x) return true;
+    return false;
+}
+
+bool is_binary(const std::string& name) {
+    static const char* b[] = {"pm", "mp", "times", "div", "cdot", "cup", "cap", "land", "lor", "ast", "star", "circ"};
+    for (const char* x : b)
+        if (name == x) return true;
+    return false;
+}
+
 class Parser {
 public:
     explicit Parser(const std::string& s) : s_(s) {}
@@ -78,8 +102,10 @@ private:
         if (i_ >= s_.size()) return "";
         if (s_[i_] == '{') {
             i_++;
+            prev_operand_ = false;  // a group starts afresh: {-b} is a sign
             std::string out;
-            while (i_ < s_.size() && s_[i_] != '}') out += parse_atom(true);
+            // spaces before the closing brace are allowed: {\ce{CO2} }
+            for (skip_ws(); i_ < s_.size() && s_[i_] != '}'; skip_ws()) out += parse_atom(true);
             if (i_ < s_.size()) i_++;
             return out;
         }
@@ -104,12 +130,19 @@ private:
         return r;
     }
 
+    bool prev_operand_ = false;
+    int script_ = 0;  // inside ^{} or _{}: operators stay tight  // for telling binary minus from a leading one
+
     std::string parse_atom(bool allow_scripts) {
-        std::string base = parse_primary();
+        bool was_operand = prev_operand_;
+        prev_operand_ = true;
+        std::string base = parse_primary(was_operand);
         if (!allow_scripts) return base;
         while (i_ < s_.size() && (s_[i_] == '^' || s_[i_] == '_')) {
             char k = s_[i_++];
+            script_++;
             std::string arg = parse_arg();
+            script_--;
             if (k == '^') {
                 if (arg == "′" || arg == "\\prime") base += "′";
                 else base += "<sup>" + arg + "</sup>";
@@ -125,6 +158,21 @@ private:
         std::string out;
         for (size_t k = 0; k < t.size(); k++) {
             char c = t[k];
+            if (c == '\\') {  // \rm{a}, \text{..}, \alpha inside \ce
+                size_t j = k + 1;
+                std::string cmd;
+                while (j < t.size() && isalpha((unsigned char)t[j])) cmd += t[j++];
+                if (cmd.empty()) {
+                    if (j < t.size()) out += escape(t[j]);
+                    k = j;
+                    continue;
+                }
+                auto sym = symbols().find(cmd);
+                if (sym != symbols().end() && !sym->second.empty()) out += sym->second;
+                k = j - 1;
+                continue;  // font commands vanish; their {group} is read as plain text below
+            }
+            if (c == '{' || c == '}') continue;
             if (t.compare(k, 2, "->") == 0) { out += " → "; k++; continue; }
             if (t.compare(k, 3, "<=>") == 0) { out += " ⇌ "; k += 2; continue; }
             if (isdigit((unsigned char)c) && k > 0 && (isalpha((unsigned char)t[k - 1]) || t[k - 1] == ')' || t[k - 1] == ']')) {
@@ -148,7 +196,7 @@ private:
                 continue;
             }
             if ((c == '+' || c == '-') && k > 0 && isalnum((unsigned char)t[k - 1]) &&
-                (k + 1 == t.size() || t[k + 1] == ' ')) {
+                (k + 1 == t.size() || t[k + 1] == ' ' || t[k + 1] == ']' || t[k + 1] == ')')) {
                 out += std::string("<sup>") + (c == '-' ? "−" : "+") + "</sup>";
                 continue;
             }
@@ -157,7 +205,75 @@ private:
         return out;
     }
 
-    std::string parse_primary() {
+    // \begin{pmatrix} a & b \\ c & d \end{pmatrix} and friends, as a small table
+    std::string table_env(const std::string& env) {
+        if (env == "array") raw_group();  // column spec {cc}
+        std::string end = "\\end{" + env + "}";
+        size_t stop = s_.find(end, i_);
+        if (stop == std::string::npos) stop = s_.size();
+        std::string body = s_.substr(i_, stop - i_);
+        i_ = std::min(s_.size(), stop + end.size());
+        // split rows on \\ and cells on &, outside braces
+        std::vector<std::vector<std::string>> rows(1, std::vector<std::string>(1));
+        int depth = 0;
+        for (size_t k = 0; k < body.size(); k++) {
+            char c = body[k];
+            if (c == '{') depth++;
+            if (c == '}') depth--;
+            if (depth == 0 && c == '\\' && k + 1 < body.size() && body[k + 1] == '\\') {
+                rows.push_back(std::vector<std::string>(1));
+                k++;
+                continue;
+            }
+            if (depth == 0 && c == '&' && (k == 0 || body[k - 1] != '\\')) {
+                rows.back().push_back("");
+                continue;
+            }
+            rows.back().back() += c;
+        }
+        while (rows.size() > 1 && rows.back().size() == 1 && rows.back()[0].find_first_not_of(" \t\n") == std::string::npos)
+            rows.pop_back();
+        bool left_align = env == "cases" || env == "aligned";
+        int n = (int)rows.size();
+        const char *lf = "", *rf = "";
+        if (env == "pmatrix") lf = "(", rf = ")";
+        if (env == "bmatrix") lf = "[", rf = "]";
+        if (env == "Bmatrix") lf = "{", rf = "}";
+        if (env == "cases") lf = "{";
+        if (env == "vmatrix") lf = "|", rf = "|";
+        auto fence = [n](const char* ch) {
+            return "<td class=\"mjx-fence\" rowspan=\"" + std::to_string(n) + "\" style=\"font-size:" +
+                   std::to_string(100 + 90 * (n - 1)) + "%\">" + ch + "</td>";
+        };
+        std::string t = "<table class=\"mjx-mat\">";
+        for (size_t ri = 0; ri < rows.size(); ri++) {
+            auto& r = rows[ri];
+            t += "<tr>";
+            if (ri == 0 && *lf) t += fence(lf);
+            for (size_t ci = 0; ci < r.size(); ci++) {
+                Parser cell(r[ci]);
+                const char* cls = env == "aligned" ? (ci % 2 ? "mjx-cell mjx-l" : "mjx-cell mjx-r")
+                                  : left_align     ? "mjx-cell mjx-l"
+                                                   : "mjx-cell";
+                t += std::string("<td class=\"") + cls + "\">" + cell.parse_all() + "</td>";
+            }
+            if (ri == 0 && *rf) t += fence(rf);
+            t += "</tr>";
+        }
+        t += "</table>";
+        prev_operand_ = true;
+        return t;
+    }
+
+    // Wraps an operator in spaces when something comes before it (else it's a sign: -b)
+    std::string op(const std::string& sym, bool relation, bool was_operand) {
+        prev_operand_ = false;
+        if (script_ || (!relation && !was_operand)) return sym;
+        const char* sp = relation ? REL_SP : BIN_SP;
+        return sp + sym + sp;
+    }
+
+    std::string parse_primary(bool was_operand = true) {
         skip_ws();
         if (i_ >= s_.size()) return "";
         char c = s_[i_];
@@ -170,9 +286,15 @@ private:
         }
         if (c != '\\') {
             i_++;
-            if (c == '-') return "−";
+            if (c == '-') return op("−", false, was_operand);
+            if (c == '+') return op("+", false, was_operand);
+            if (c == '=') return op("=", true, was_operand);
+            if (c == '<') return op("&lt;", true, was_operand);
+            if (c == '>') return op("&gt;", true, was_operand);
+            if (c == '(' || c == '[') prev_operand_ = false;
             if (c == '*') return "∗";
             if (c == '~') return " ";
+            if (c == '&') return " ";  // alignment point (align, matrix); \& is a literal
             if (isalpha((unsigned char)c)) return std::string("<i>") + c + "</i>";
             return escape(c);
         }
@@ -191,6 +313,15 @@ private:
             return "<span class=\"" + cls + "\"><span class=\"mjx-row\"><span class=\"mjx-num\">" + a +
                    "</span></span><span class=\"mjx-row\"><span class=\"mjx-den\">" + b + "</span></span></span>";
         }
+        if (name == "underset" || name == "overset" || name == "stackrel") {
+            // \underset{below}{base}: the base with a small label under (or over) it
+            std::string label = parse_arg(), base = parse_arg();
+            std::string lab = "<span class=\"mjx-row\"><span class=\"mjx-lab\">" + label + "</span></span>";
+            std::string bas = "<span class=\"mjx-row\"><span class=\"mjx-base\">" + base + "</span></span>";
+            return "<span class=\"mjx-stack\">" + (name == "underset" ? bas + lab : lab + bas) + "</span>";
+        }
+        if (name == "underbrace" || name == "overbrace") return parse_arg();
+        if (name == "substack") return parse_arg();  // its \\ become line breaks
         if (name == "sqrt") {
             skip_ws();
             std::string idx;
@@ -222,13 +353,27 @@ private:
             std::string col = raw_group();
             return "<span style=\"color:" + col + "\">" + parse_arg() + "</span>";
         }
-        if (name == "begin" || name == "end") {
+        if (name == "begin") {
+            std::string env = raw_group();
+            if (env == "matrix" || env == "pmatrix" || env == "bmatrix" || env == "Bmatrix" || env == "vmatrix" ||
+                env == "smallmatrix" || env == "cases" || env == "array" || env == "aligned" ||
+                env == "gathered")
+                return table_env(env);
+            return "";  // align, equation...: rows already break at \\, & is a gap
+        }
+        if (name == "end") {
             raw_group();
             return "";
         }
         if (name == "\\") return "<br>";
         auto it = symbols().find(name);
-        if (it != symbols().end()) return it->second;
+        if (it != symbols().end()) {
+            if (is_relation(name)) return op(it->second, true, was_operand);
+            if (is_binary(name)) return op(it->second, false, was_operand);
+            if (name == "left" || name == "big" || name == "Big" || name == "bigg" || name == "Bigg")
+                prev_operand_ = false;
+            return it->second;
+        }
         return "\\" + name;  // unknown: show the source
     }
 };

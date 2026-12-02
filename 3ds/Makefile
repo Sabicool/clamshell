@@ -16,7 +16,8 @@ TP := $(ROOT)/third_party
 BUILD := build
 TARGET := clamshell
 APP_TITLE := Clamshell
-APP_DESC := Anki-compatible flashcards (0.3 alpha)
+VERSION := $(shell grep 'define ANKI3DS_VERSION ' ../core/version.h | cut -d'"' -f2)
+APP_DESC := Anki-compatible flashcards
 APP_AUTHOR := Sabiqul
 
 ARCH := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
@@ -77,6 +78,20 @@ anki: anki-bridge-check
 anki-selftest: anki-bridge-check
 	$(MAKE) BUILD=build-anki-selftest TARGET=clamshell-selftest EXTRA_FLAGS="-DCLAMSHELL_ANKI -DANKI3DS_SELFTEST" BRIDGE="$(ANKI_BRIDGE)"
 
+# Installable title for the HOME Menu: make -C 3ds cia (BRIDGE= as for anki). Needs makerom
+# (github.com/3DSGuy/Project_CTR) and bannertool on the PATH, plus art/banner.png (256x128),
+# art/icon.png (48x48) and art/jingle.wav (up to 3 s) for the HOME Menu's banner and sound.
+APP_UNIQUE_ID := 0xC1A55
+cia: anki
+	@command -v makerom >/dev/null && command -v bannertool >/dev/null || { echo "cia needs makerom and bannertool on the PATH" >&2; exit 1; }
+	@bannertool makebanner -i art/banner.png -a art/jingle.wav -o build-anki/banner.bnr >/dev/null
+	@bannertool makesmdh -s "$(APP_TITLE)" -l "$(APP_DESC)" -p "$(APP_AUTHOR)" -i art/icon.png -o build-anki/icon.icn >/dev/null
+	@makerom -f cia -o clamshell.cia -target t -exefslogo -rsf cia.rsf -elf clamshell-anki.elf \
+		-icon build-anki/icon.icn -banner build-anki/banner.bnr \
+		-DAPP_ROMFS=romfs -DAPP_UNIQUE_ID=$(APP_UNIQUE_ID) \
+		-major $(word 1,$(subst ., ,$(VERSION))) -minor $(word 2,$(subst ., ,$(VERSION))) -micro $(word 3,$(subst ., ,$(VERSION)))
+	@echo built clamshell.cia
+
 $(BUILD)/source/%.cpp.o: source/%.cpp
 	@mkdir -p $(dir $@)
 	@echo $<
@@ -124,6 +139,6 @@ $(TARGET).3dsx: $(TARGET).elf $(TARGET).smdh $(shell find romfs -type f)
 -include $(OBJS:.o=.d)
 
 clean:
-	rm -rf build build-selftest build-anki build-anki-selftest *.elf *.3dsx *.smdh
+	rm -rf build build-selftest build-anki build-anki-selftest *.elf *.3dsx *.smdh *.cia
 
-.PHONY: all clean selftest anki anki-selftest anki-bridge-check
+.PHONY: all clean selftest anki anki-selftest anki-bridge-check cia

@@ -1205,6 +1205,8 @@ void App::next_card() {
 
 void App::present_card(const std::string& err) {
     ahead_.reset();  // (a job still running finishes on its own, unused)
+    // ZR's "show extra sections" lasts for one card; every card starts with its own sections closed
+    reveal_now_ = false;
     pending_reveal_ = false;
     collect_prefetch();
     if (card_ && card_->prepared && prefetch_ && prefetch_->card_id == card_->id) {
@@ -1313,7 +1315,7 @@ CardViewOptions App::view_options() const {
     opt.emoji_dir = fonts.substr(0, fonts.rfind('/')) + "/emoji";  // beside the fonts
     opt.text_zoom = settings_.text_zoom;
     opt.night_mode = settings_.night;
-    opt.reveal_hidden = answer_shown_ && settings_.reveal_hidden;  // extra sections belong to the answer side
+    opt.reveal_hidden = answer_shown_ && reveal_now_;  // extra sections belong to the answer side
     return opt;
 }
 
@@ -1426,7 +1428,7 @@ void App::submit_prep(std::shared_ptr<PrefetchJob> job, StudyCard c, CardViewOpt
 void App::start_answer_ahead() {
     auto a = std::make_shared<AheadJob>();
     a->opts = view_options();
-    a->opts.reveal_hidden = settings_.reveal_hidden;  // as it will be once the answer shows
+    a->opts.reveal_hidden = reveal_now_;  // as it will be once the answer shows
     ahead_ = a;
     bool scripts = script_ != nullptr;
     a->storage = js_storage_;
@@ -1823,8 +1825,7 @@ void App::run_action(const std::string& a) {
         dirty = true;
     } else if (a == "extra") {
         if (!answer_shown_) return;  // extra sections belong to the answer side
-        settings_.reveal_hidden = !settings_.reveal_hidden;
-        settings_.save(settings_path_);
+        reveal_now_ = !reveal_now_;
         int keep = scroll_;
         render_current();
         scroll_ = std::min(keep, max_scroll());
@@ -1858,7 +1859,11 @@ void App::run_action(const std::string& a) {
         // the card's script may change shared storage, so the prepared next card is redone
         cancel_prefetch();
         if (answer_shown_) prefetch_due_ = true;
-        bool changed = script_->key(a.substr(4));
+        // The card's own buttons (Malleus: N for the next resource) take over from ZR's
+        // "show all", which would otherwise keep every section open and hide what they do
+        bool was_revealed = answer_shown_ && reveal_now_;
+        reveal_now_ = false;
+        bool changed = script_->key(a.substr(4)) || was_revealed;
         bool flip = script_->take_answer_request() && !answer_shown_;  // e.g. Malleus, once all are revealed
         if (flip) {
             show_answer();
@@ -2466,7 +2471,7 @@ void App::draw_review() {
     // only for cards that have such sections (Malleus extra resources, hints...)
     if (answer_shown_ && has_extra_)
         button(bottom, fonts_,
-               {{10, 112, 300, 34}, settings_.reveal_hidden ? "Hide extra sections" : "Show extra sections", "", "ZR",
+               {{10, 112, 300, 34}, reveal_now_ ? "Hide extra sections" : "Show extra sections", "", "ZR",
                 t.hard},
                settings_.night);
     for (auto& b : review_buttons()) button(bottom, fonts_, b, settings_.night);

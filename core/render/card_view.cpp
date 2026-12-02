@@ -219,6 +219,15 @@ sub, sup { font-size: 75%; }
 .mjx-row { display: table-row; }
 .mjx-num, .mjx-den { display: table-cell; text-align: center; padding: 0 2px; line-height: 1.2; white-space: nowrap; }
 .mjx-num { border-bottom: 1px solid; }
+.mjx-stack { display: inline-table; vertical-align: middle; border-collapse: collapse; margin: 0 2px; }
+.mjx-base, .mjx-lab { display: table-cell; text-align: center; white-space: nowrap; line-height: 1.15; }
+.mjx-lab { font-size: 70%; }
+table.mjx-mat { display: inline-table; vertical-align: middle; border-collapse: collapse; margin: 0 2px; }
+.mjx-mat td { padding: 1px 5px; border: none; }
+.mjx-cell { text-align: center; white-space: nowrap; line-height: 1.3; }
+.mjx-l { text-align: left; }
+.mjx-r { text-align: right; }
+.mjx-mat td.mjx-fence { vertical-align: middle; font-weight: 300; line-height: 1; padding: 0 1px; }
 a { color: #1a5fb4; text-decoration: none; }
 #image-occlusion-container { position: relative; display: inline-block; }
 #image-occlusion-container img { display: block; max-width: 100%; }

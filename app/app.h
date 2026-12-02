@@ -65,7 +65,7 @@ struct Settings {
     float text_zoom = 0.75f;
     bool night = false;
     bool auto_media = true;  // fetch a deck's images when you open it after a sync
-    bool reveal_hidden = false;  // show sections templates hide behind JS buttons
+    bool reveal_hidden = false;  // no longer used: ZR now opens extra sections for one card (App::reveal_now_)
     bool run_scripts = true;     // run card templates' JavaScript (QuickJS)
     int auto_sync = 3;           // 0 off, 1 when the app opens, 2 after studying, 3 both
     bool scratchpad = false;     // bottom screen is a stylus scratchpad while reviewing
@@ -302,6 +302,7 @@ private:
     void login_flow(bool custom_server);
     void sync_flow(bool automatic = false);
     bool startup_sync_due_ = false;
+    bool reveal_now_ = false;  // ZR: this card's extra sections forced open
     void sync_after_studying();
     void full_download_flow();
     void media_flow(int64_t deck_id, bool quiet);
