@@ -129,17 +129,8 @@ static void flush_timing(const std::string& dir) {
 
 static void bg_note(const char* line);
 static Worker* g_files_worker = nullptr;
-static void write_cached_image(const std::string& path, std::vector<uint8_t> data) {
-    auto shared = std::make_shared<std::vector<uint8_t>>(std::move(data));
-    auto job = [path, shared] {
-        std::string tmp = path + ".tmp";  // written whole, then renamed: never a half-written copy
-        if (FILE* f = fopen(tmp.c_str(), "wb")) {
-            bool ok = fwrite(shared->data(), 1, shared->size(), f) == shared->size();
-            ok = fclose(f) == 0 && ok;
-            if (ok) rename(tmp.c_str(), path.c_str());
-            else remove(tmp.c_str());
-        }
-    };
+static void write_cached_image(const std::string& path, std::shared_ptr<const Image> img) {
+    auto job = [path, img] { write_cache_file(*img, path); };
     if (g_files_worker) g_files_worker->submit(job);
     else job();
 }
@@ -311,6 +302,7 @@ bool App::debug_select(const std::string& needle) {
 
 bool App::frame(const Input& in) {
     if (in.down || in.touch_down || in.scroll || in.scroll_x) dirty = true;
+    if (flash_rating_) dirty = true;  // fading out (draw_rating_flash ends it)
     if (startup_sync_due_ && mode_ == Mode::Decks) {
         startup_sync_due_ = false;
         sync_flow(true);
@@ -1509,6 +1501,8 @@ void App::show_answer() {
 void App::answer(Rating r) {
     if (!card_ || loading_card_) return;
     uint32_t millis = (uint32_t)std::max<int64_t>(0, pf_.local_clock_ms() - shown_at_ms_);
+    flash_rating_ = (int)r;
+    flash_ms_ = pf_.local_clock_ms();
     // The previous answer is still saving, or the next card is still being
     // prepared: note the rating (and its time) and act on it when ready, so the
     // main loop never stops (see frame).
@@ -1655,6 +1649,7 @@ void App::apply_job() {
 }
 
 void App::undo() {
+    flash_rating_ = 0;
     if (!eng()->can_undo()) return;
     bool was_answer = true;
     std::string err;
@@ -2662,6 +2657,67 @@ void App::draw_message() {
         paragraph(bottom, fonts_, 24, 160, 272, message_body_.substr(ff + 1), 11, t.dim);
 }
 
+// After a rating, a round badge in the middle of the top screen, over the
+// next card: a red cross for Again, and a tick for the others in the colour of
+// their button. It pops in, holds, and fades by FLASH_MS, so a mistaken press
+// is noticed (SELECT undoes it) without slowing the next card.
+static const int FLASH_MS = 700;
+
+void App::draw_rating_flash() {
+    int64_t age = pf_.local_clock_ms() - flash_ms_;
+    if (age >= FLASH_MS || age < 0 || mode_ != Mode::Review || loading_card_) {
+        flash_rating_ = 0;
+        return;
+    }
+    const Theme& t = theme(settings_.night);
+    uint32_t col = flash_rating_ == 1 ? t.again : flash_rating_ == 2 ? t.hard : flash_rating_ == 3 ? t.good : t.easy;
+    float k = age / (float)FLASH_MS;
+    float pop = std::min(1.0f, age / 90.0f);
+    float scale = 0.8f + 0.2f * (1 - (1 - pop) * (1 - pop));
+    float fade = k < 0.45f ? 1.0f : 1.0f - (k - 0.45f) / 0.55f;
+    fade = fade * fade * (3 - 2 * fade);  // smoothstep
+    const float cx = 200, cy = 120, R = 30 * scale, ring = 3 * scale, w = 4.2f * scale;
+    // the mark, in units of R: a tick or a cross
+    float seg[3][4];
+    int nseg;
+    if (flash_rating_ == 1) {
+        nseg = 2;
+        float a = 0.36f;
+        float s0[4] = {-a, -a, a, a}, s1[4] = {-a, a, a, -a};
+        std::copy(s0, s0 + 4, seg[0]);
+        std::copy(s1, s1 + 4, seg[1]);
+    } else {
+        nseg = 2;
+        float s0[4] = {-0.42f, 0.02f, -0.12f, 0.32f}, s1[4] = {-0.12f, 0.32f, 0.44f, -0.30f};
+        std::copy(s0, s0 + 4, seg[0]);
+        std::copy(s1, s1 + 4, seg[1]);
+    }
+    uint32_t disc = settings_.night ? rgba(36, 36, 40) : rgba(255, 255, 255);
+    int x0 = (int)(cx - R - 2), x1 = (int)(cx + R + 2), y0 = (int)(cy - R - 2), y1 = (int)(cy + R + 2);
+    for (int y = y0; y <= y1; y++) {
+        for (int x = x0; x <= x1; x++) {
+            float px = x + 0.5f - cx, py = y + 0.5f - cy;
+            float d = std::sqrt(px * px + py * py);
+            float in_disc = std::clamp(R - d + 0.5f, 0.0f, 1.0f);
+            if (in_disc <= 0) continue;
+            // a faint shadow-free disc, its rim in the rating's colour
+            float in_ring = std::clamp(d - (R - ring) + 0.5f, 0.0f, 1.0f) * in_disc;
+            float mark = 0;
+            for (int i = 0; i < nseg; i++) {
+                float ax = seg[i][0] * R, ay = seg[i][1] * R, bx = seg[i][2] * R, by = seg[i][3] * R;
+                float vx = bx - ax, vy = by - ay;
+                float h = std::clamp(((px - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy), 0.0f, 1.0f);
+                float dx = px - ax - vx * h, dy = py - ay - vy * h;
+                float dist = std::sqrt(dx * dx + dy * dy);
+                mark = std::max(mark, std::clamp(w - dist + 0.5f, 0.0f, 1.0f));
+            }
+            top.blend(x, y, disc, (uint8_t)(235 * in_disc * fade));
+            float c = std::max(in_ring, mark);
+            if (c > 0) top.blend(x, y, col, (uint8_t)(255 * c * fade));
+        }
+    }
+}
+
 void App::draw() {
     dirty = false;
     draws++;
@@ -2670,6 +2726,7 @@ void App::draw() {
         case Mode::Decks: draw_decks(); break;
         case Mode::Review:
             draw_review();
+            if (flash_rating_) draw_rating_flash();
             if (ring_open_) draw_ring();
             break;
         case Mode::Done: draw_done(); break;

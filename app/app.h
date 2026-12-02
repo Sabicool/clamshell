@@ -266,6 +266,10 @@ private:
     uint32_t ring_key() const;
     bool on_ring(const Input& in);  // true if the ring took this frame's input
     void draw_ring();
+    // a tick or cross over the next card for a moment after each rating
+    int flash_rating_ = 0;  // 1..4, 0 = none
+    int64_t flash_ms_ = 0;
+    void draw_rating_flash();
     int64_t btn_mid_ = 0;  // 0: editing the set for all note types
     Mode btn_return_ = Mode::Settings;
     void open_buttons(int64_t mid, Mode ret);
