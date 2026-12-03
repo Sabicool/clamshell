@@ -10,7 +10,9 @@ reads both layouts; this moves files already on the card, including the ones
 the console can't reach. Run it with the card in a computer. Safe to run again.
 """
 import os
+import shutil
 import sys
+import unicodedata
 
 
 def subfolder(name):
@@ -29,13 +31,25 @@ def main():
     for i, name in enumerate(names):
         if name.startswith("."):
             continue  # .partial, macOS ._ files
-        sub = os.path.join(media, subfolder(name))
+        # macOS lists accented names decomposed; Anki and the 3DS use the
+        # composed form, so hash and name the file by that.
+        nfc = unicodedata.normalize("NFC", name)
+        sub = os.path.join(media, subfolder(nfc))
         os.makedirs(sub, exist_ok=True)
-        dst = os.path.join(sub, name)
+        dst = os.path.join(sub, nfc)
         if os.path.exists(dst):
             kept += 1  # already moved (a newer download): leave the flat copy alone
             continue
-        os.rename(os.path.join(media, name), dst)
+        src = os.path.join(media, name)
+        try:
+            os.rename(src, dst)
+        except OSError:
+            # macOS's FAT driver can't rename some accented names; copy instead.
+            shutil.copyfile(src, dst)
+            try:
+                os.remove(src)
+            except OSError:
+                pass  # the app reads the subfolder copy first
         moved += 1
         if moved % 1000 == 0:
             print(f"  {moved} moved ({i + 1} of {len(names)})", flush=True)
