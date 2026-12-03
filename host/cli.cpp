@@ -18,6 +18,8 @@
 #ifndef ANKI3DS_NO_TEMPLATE
 #include "template.h"
 #include "render/card_view.h"
+#include "stb/stb_image_write.h"
+#include <chrono>
 #include "js/card_js.h"
 #endif
 
@@ -83,7 +85,8 @@ static int usage() {
             "  anki3ds-cli queue <collection> <deck id> [n]\n"
             "  anki3ds-cli sync <collection> <endpoint> <hkey> [--full-download]\n"
             "  anki3ds-cli login <endpoint> <user> <pass>\n"
-            "  anki3ds-cli media <collection> <endpoint> <hkey> <deck id> <media dir>\n");
+            "  anki3ds-cli media <collection> <endpoint> <hkey> <deck id> <media dir>\n"
+            "  anki3ds-cli image <media dir> <out dir or -> <name>...\n");
     return 2;
 }
 
@@ -127,6 +130,31 @@ int main(int argc, char** argv) {
         return 0;
     }
 #endif
+    if (cmd == "image" && argc >= 5) {
+        // decodes images as the 3DS would and saves what it would show as PNGs
+        int bad = 0;
+        for (int i = 4; i < argc; i++) {
+            auto t0 = std::chrono::steady_clock::now();
+            auto img = load_media_image(argv[2], argv[i]);
+            double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (!img) {
+                printf("not shown  %s\n", argv[i]);
+                bad++;
+                continue;
+            }
+            printf("%4dx%-4d %6.0f ms  %s\n", img->w, img->h, ms, argv[i]);
+            if (std::string(argv[3]) != "-") {
+                std::vector<uint8_t> px((size_t)img->w * img->h * 4);
+                for (size_t j = 0; j < img->px.size(); j++) {
+                    uint32_t c = img->px[j];
+                    px[j * 4] = c >> 16, px[j * 4 + 1] = c >> 8, px[j * 4 + 2] = c, px[j * 4 + 3] = c >> 24;
+                }
+                std::string out = std::string(argv[3]) + "/" + std::to_string(i - 3) + ".png";
+                stbi_write_png(out.c_str(), img->w, img->h, 4, px.data(), img->w * 4);
+            }
+        }
+        return bad ? 1 : 0;
+    }
     if (argc < 3) return usage();
     Collection col;
     std::string err;

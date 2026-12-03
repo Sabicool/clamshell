@@ -318,6 +318,12 @@ bool http_post(const std::string& url, const std::map<std::string, std::string>&
     return true;
 }
 
+bool http_get(const std::string&, const std::map<std::string, std::string>&, HttpResponse&, std::string& err,
+              const HttpSink&, const HttpProgress&) {
+    err = "This build can't download updates.";
+    return false;
+}
+
 }  // namespace anki
 
 #endif

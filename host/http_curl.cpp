@@ -83,4 +83,37 @@ bool http_post(const std::string& url, const std::map<std::string, std::string>&
     return true;
 }
 
+bool http_get(const std::string& url, const std::map<std::string, std::string>& headers, HttpResponse& resp,
+              std::string& err, const HttpSink& sink, const HttpProgress& progress) {
+    CURL* curl = curl_easy_init();
+    if (!curl) {
+        err = "curl init failed";
+        return false;
+    }
+    Ctx ctx{&resp, &sink, &progress};
+    struct curl_slist* hl = nullptr;
+    for (auto& [k, v] : headers) hl = curl_slist_append(hl, (k + ": " + v).c_str());
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hl);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, on_body);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, on_header);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &ctx);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, APP_ID "/" ANKI3DS_VERSION);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 30L);
+    CURLcode rc = curl_easy_perform(curl);
+    long code = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+    resp.status = (int)code;
+    curl_slist_free_all(hl);
+    curl_easy_cleanup(curl);
+    if (rc != CURLE_OK) {
+        err = curl_easy_strerror(rc);
+        return false;
+    }
+    return true;
+}
+
 }  // namespace anki

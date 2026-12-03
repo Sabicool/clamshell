@@ -174,9 +174,12 @@ def main():
                 ds_media = os.path.join(tmp, "3ds-media")
                 os.makedirs(ds_media, exist_ok=True)
                 cli("media", ds_path, ENDPOINT, hkey, str(did), ds_media)
-                got = sorted(os.listdir(ds_media))
-                same = all(open(os.path.join(ds_media, n), "rb").read() == open(os.path.join(src_media, n), "rb").read()
-                           for n in got)
+                # Clamshell keeps each file in a subfolder named by a hash of its name
+                from shard_media import subfolder
+                got = sorted(n for d in os.listdir(ds_media) if os.path.isdir(os.path.join(ds_media, d))
+                             for n in os.listdir(os.path.join(ds_media, d)) if subfolder(n) == d)
+                same = all(open(os.path.join(ds_media, subfolder(n), n), "rb").read() ==
+                           open(os.path.join(src_media, n), "rb").read() for n in got)
                 media_ok = set(names) <= set(got) and same
                 print(f"6. media: desktop uploaded {len(names)} files; 3DS downloaded {len(got)}; identical={same}")
             # decks: everything except today's counters must be unchanged, and

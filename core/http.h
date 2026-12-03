@@ -25,4 +25,9 @@ bool http_post(const std::string& url, const std::map<std::string, std::string>&
                HttpResponse& resp, std::string& err, const HttpSink& sink = nullptr,
                const HttpProgress& progress = nullptr);
 
+// GETs `url`, following redirects. Used by the updater (GitHub's API and its
+// release downloads). On a 3DS only the build on Anki's backend has it.
+bool http_get(const std::string& url, const std::map<std::string, std::string>& headers, HttpResponse& resp,
+              std::string& err, const HttpSink& sink = nullptr, const HttpProgress& progress = nullptr);
+
 }  // namespace anki

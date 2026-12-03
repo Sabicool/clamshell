@@ -10,7 +10,12 @@
 #include <exception>
 
 #include "app.h"
+#include "http.h"
 #include "version.h"
+
+#include <memory>
+#include <functional>
+#include <vector>
 
 #include <sys/stat.h>
 #include <ctime>
@@ -43,6 +48,135 @@ void migrate_old_folder() {
 
 u32* g_soc_buffer = nullptr;
 bool g_soc_up = false;
+bool g_restart_after_exit = false;  // an update was installed: start it once the app has closed
+
+#ifdef CLAMSHELL_ANKI
+extern "C" {
+extern int __system_argc;
+extern char** __system_argv;
+}
+
+// The 3dsx this copy was started from (Homebrew Launcher), or "" if unknown.
+std::string own_3dsx_path() {
+    if (__system_argc < 1 || !__system_argv || !__system_argv[0]) return "";
+    std::string p = __system_argv[0];
+    if (p.compare(0, 6, "sdmc:/") != 0 || p.size() < 6 || p.compare(p.size() - 5, 5, ".3dsx") != 0) return "";
+    return p;
+}
+
+// Streams the download straight into the 3DS's title installer (AM), as FBI does.
+bool install_cia(const std::string& url, size_t size, const std::function<bool(size_t, size_t)>& progress,
+                 std::string& err) {
+    if (R_FAILED(amInit())) {
+        err = "Couldn't start the 3DS's title installer.";
+        return false;
+    }
+    Handle cia = 0;
+    Result r = AM_StartCiaInstall(MEDIATYPE_SD, &cia);
+    if (R_FAILED(r)) {
+        char b[80];
+        snprintf(b, sizeof b, "Couldn't start installing (error %08lX).", (unsigned long)r);
+        err = b;
+        amExit();
+        return false;
+    }
+    u64 offset = 0;
+    std::vector<char> buf;
+    const size_t CHUNK = 256 * 1024;
+    buf.reserve(CHUNK);
+    auto flush = [&]() -> bool {
+        if (buf.empty()) return true;
+        u32 written = 0;
+        Result w = FSFILE_Write(cia, &written, offset, buf.data(), (u32)buf.size(), 0);
+        if (R_FAILED(w) || written != buf.size()) {
+            char b[80];
+            snprintf(b, sizeof b, "Couldn't write the update (error %08lX).", (unsigned long)w);
+            err = b;
+            return false;
+        }
+        offset += written;
+        buf.clear();
+        return true;
+    };
+    HttpResponse resp;
+    bool ok = http_get(
+        url, {{"Accept", "application/octet-stream"}}, resp, err,
+        [&](const char* d, size_t n) {
+            buf.insert(buf.end(), d, d + n);
+            return buf.size() < CHUNK || flush();
+        },
+        [&](size_t done, size_t total) { return progress(done, total ? total : size); });
+    if (ok && resp.status != 200) {
+        ok = false;
+        err = "The download failed (HTTP " + std::to_string(resp.status) + ").";
+    }
+    if (ok) ok = flush();
+    if (ok && size && offset != size) {
+        ok = false;
+        err = "The download stopped early. Try again.";
+    }
+    if (ok) {
+        progress(size, size);  // "Installing…"
+        r = AM_FinishCiaInstall(cia);
+        if (R_FAILED(r)) {
+            char b[80];
+            snprintf(b, sizeof b, "The 3DS didn't accept the update (error %08lX).", (unsigned long)r);
+            err = b;
+            ok = false;
+        }
+    } else {
+        AM_CancelCIAInstall(cia);
+    }
+    amExit();
+    return ok;
+}
+
+// Downloads next to the running 3dsx, then swaps it in.
+bool replace_3dsx(const std::string& path, const std::string& url, size_t size,
+                  const std::function<bool(size_t, size_t)>& progress, std::string& err) {
+    std::string tmp = path + ".new", old = path + ".old";
+    FILE* f = fopen(tmp.c_str(), "wb");
+    if (!f) {
+        err = "Couldn't write to the SD card.";
+        return false;
+    }
+    size_t got = 0;
+    HttpResponse resp;
+    bool ok = http_get(
+        url, {{"Accept", "application/octet-stream"}}, resp, err,
+        [&](const char* d, size_t n) {
+            got += n;
+            return fwrite(d, 1, n, f) == n;
+        },
+        [&](size_t done, size_t total) { return progress(done, total ? total : size); });
+    if (fclose(f) != 0) ok = false;
+    if (ok && resp.status != 200) {
+        ok = false;
+        err = "The download failed (HTTP " + std::to_string(resp.status) + ").";
+    }
+    if (ok && size && got != size) {
+        ok = false;
+        err = "The download stopped early. Try again.";
+    }
+    if (!ok) {
+        if (err.empty()) err = "Couldn't write to the SD card.";
+        remove(tmp.c_str());
+        return false;
+    }
+    progress(size, size);
+    remove(old.c_str());
+    // FAT's rename won't replace a file: move the old one aside first
+    struct stat st;
+    bool had = stat(path.c_str(), &st) == 0;
+    if ((had && rename(path.c_str(), old.c_str()) != 0) || rename(tmp.c_str(), path.c_str()) != 0) {
+        if (had) rename(old.c_str(), path.c_str());
+        err = "Couldn't replace " + path + ".";
+        return false;
+    }
+    remove(old.c_str());
+    return true;
+}
+#endif
 
 // Converts a 0xAARRGGBB canvas into the 3DS framebuffer layout: BGR8, rotated
 // 90 degrees (each framebuffer "row" is a screen column, bottom-to-top).
@@ -124,6 +258,43 @@ public:
             g_soc_up = false;
         }
     }
+
+#ifdef CLAMSHELL_ANKI
+    // Installed from a CIA: the release's CIA, through AM. Started from the
+    // Homebrew Launcher: its 3dsx, replaced on the SD card.
+    static bool installed_title() {
+#ifdef ANKI3DS_SELFTEST
+        return false;  // emulators start a 3dsx without the Homebrew Launcher, so it looks installed
+#else
+        return !envIsHomebrew();
+#endif
+    }
+    std::string update_asset() override {
+        if (installed_title()) return "clamshell.cia";
+#ifdef ANKI3DS_SELFTEST
+        return "clamshell.3dsx";  // started from a computer's folder by the emulator: still check
+#endif
+        return own_3dsx_path().empty() ? "" : "clamshell.3dsx";
+    }
+    bool install_update(const std::string& url, size_t size, const std::function<bool(size_t, size_t)>& progress,
+                        std::string& err) override {
+        if (installed_title()) return install_cia(url, size, progress, err);
+        std::string path = own_3dsx_path();
+#ifdef ANKI3DS_SELFTEST
+        if (path.empty()) path = "sdmc:/3ds/clamshell-selftest.3dsx";
+#endif
+        if (path.empty()) {
+            err = "Couldn't tell where this copy of Clamshell is on the SD card.";
+            return false;
+        }
+        return replace_3dsx(path, url, size, progress, err);
+    }
+    bool restart_after_exit() override {
+        if (!installed_title()) return false;
+        g_restart_after_exit = true;
+        return true;
+    }
+#endif
 };
 
 #ifdef ANKI3DS_SELFTEST
@@ -510,7 +681,8 @@ int main() {
 
     Platform3ds pf;
     migrate_old_folder();
-    App app(pf);
+    auto app_owner = std::make_unique<App>(pf);
+    App& app = *app_owner;
     g_app = &app;
     app.init();
     {
@@ -552,6 +724,16 @@ int main() {
         prev = in;
     }
     g_app = nullptr;
+    aptUnhook(&apt_cookie);
+    app_owner.reset();  // saves and closes the collection
+
+    // An update was installed: start the new version as the app closes.
+    if (g_restart_after_exit) {
+        u64 id = 0;
+        static u8 param[0x300], hmac[0x20];
+        if (R_SUCCEEDED(APT_GetProgramID(&id)) && R_SUCCEEDED(APT_PrepareToDoApplicationJump(0, id, MEDIATYPE_SD)))
+            APT_DoApplicationJump(param, sizeof param, hmac);
+    }
 
     pf.net_down();
     acExit();

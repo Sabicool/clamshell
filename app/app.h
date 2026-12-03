@@ -5,11 +5,13 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "buttons.h"
+#include "updater.h"
 #include "collection.h"
 #include "engine.h"
 #include "queue.h"
@@ -54,6 +56,19 @@ public:
     virtual std::optional<int32_t> system_minutes_west() { return std::nullopt; }
     virtual bool net_up(std::string& err) = 0;
     virtual void net_down() = 0;
+    // Updating the app itself (app/updater.h). The release file that updates
+    // this copy ("clamshell.cia" or "clamshell.3dsx"), or "" if it can't.
+    virtual std::string update_asset() { return ""; }
+    // Downloads `url` (size bytes) and installs it over this copy, with the
+    // network up. progress(done, total) returns false to stop.
+    virtual bool install_update(const std::string& url, size_t size,
+                                const std::function<bool(size_t, size_t)>& progress, std::string& err) {
+        err = "This copy can't update itself.";
+        return false;
+    }
+    // Asked after an update is installed: start the new version once the app
+    // has closed. False if the user has to open it again themselves.
+    virtual bool restart_after_exit() { return false; }
 };
 
 struct Settings {
@@ -72,11 +87,13 @@ struct Settings {
     std::string ring_button = "ZR";  // hold it to open the ring (tap: its usual action)
     ButtonMap buttons = default_buttons();         // for every note type
     std::map<std::string, ButtonMap> nt_buttons;   // note type id -> its own set
+    bool check_updates = true;    // look for a newer Clamshell once a day
+    int64_t update_checked_day = 0;  // the day (local) it last looked
     void load(const std::string& path);
     void save(const std::string& path) const;
 };
 
-enum class Mode { Setup, Decks, Review, Done, Settings, Message, ConfirmDownload, Buttons, DeckMenu, Optimise };
+enum class Mode { Setup, Decks, Review, Done, Settings, Message, ConfirmDownload, Buttons, DeckMenu, Optimise, Update };
 
 class App {
 public:
@@ -102,9 +119,21 @@ public:
     bool busy() const { return loading_card_ || pending_reveal_ || pending_rating_ >= 0 || job_pending_; }
     // Test hook for the simulator: select the first deck row whose name contains `needle`.
     bool debug_select(const std::string& needle);
+    // an update was installed and the platform will start it when the app closes
+    bool restart_requested() const { return restart_requested_; }
 
 private:
     Platform& pf_;
+    // updates (app/updater.h)
+    std::optional<Release> update_;  // shown on the update screen
+    bool update_installed_ = false, quit_ = false, restart_requested_ = false;
+    std::string update_status_;      // what went wrong, under the buttons
+    Mode update_return_ = Mode::Decks;
+    int update_scroll_ = 0, update_notes_end_ = 0;  // the notes scroll with ▲ ▼
+    void update_flow(bool automatic);
+    void install_update_flow();
+    void on_update(const Input& in);
+    void draw_update();
     FontLib fonts_;
     Settings settings_;
     std::unique_ptr<Engine> engine_;  // the collection: Anki's backend or the C++ port
@@ -308,6 +337,7 @@ private:
     void login_flow(bool custom_server);
     void sync_flow(bool automatic = false);
     bool startup_sync_due_ = false;
+    bool startup_update_due_ = false;  // look for an update once the deck list is up
     bool reveal_now_ = false;  // ZR: this card's extra sections forced open
     void sync_after_studying();
     void full_download_flow();

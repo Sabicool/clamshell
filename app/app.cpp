@@ -47,6 +47,8 @@ void Settings::load(const std::string& path) {
     scratchpad = j.value("scratchpad", scratchpad);
     auto_sync = std::clamp(j.value("auto_sync", auto_sync), 0, 3);
     ring_button = j.value("ring_button", ring_button);
+    check_updates = j.value("check_updates", check_updates);
+    update_checked_day = j.value("update_checked_day", update_checked_day);
     if (j.contains("buttons") && j["buttons"].is_object())
         for (auto& [k, v] : j["buttons"].items())
             if (v.is_string()) buttons[k] = v.get<std::string>();
@@ -61,7 +63,8 @@ void Settings::save(const std::string& path) const {
     json j = {{"endpoint", endpoint}, {"hkey", hkey},       {"username", username},
               {"text_zoom", text_zoom}, {"night", night}, {"auto_media", auto_media},
               {"reveal_hidden", reveal_hidden}, {"tz_auto", tz_auto}, {"run_scripts", run_scripts},
-              {"scratchpad", scratchpad}, {"auto_sync", auto_sync}, {"ring_button", ring_button}};
+              {"scratchpad", scratchpad}, {"auto_sync", auto_sync}, {"ring_button", ring_button},
+              {"check_updates", check_updates}, {"update_checked_day", update_checked_day}};
     if (minutes_west) j["minutes_west"] = *minutes_west;
     j["buttons"] = buttons;
     j["note_type_buttons"] = nt_buttons;
@@ -211,6 +214,7 @@ void App::init() {
     if (exists(col_path_)) open_collection();
     else mode_ = Mode::Setup;
     startup_sync_due_ = eng()->is_open() && mode_ == Mode::Decks && (settings_.auto_sync & 1);
+    startup_update_due_ = eng()->is_open() && mode_ == Mode::Decks;
     dirty = true;
 }
 
@@ -301,11 +305,16 @@ bool App::debug_select(const std::string& needle) {
 // ---------------------------------------------------------------- frame
 
 bool App::frame(const Input& in) {
+    if (quit_) return false;  // closing to start an installed update
     if (in.down || in.touch_down || in.scroll || in.scroll_x) dirty = true;
     if (flash_rating_) dirty = true;  // fading out (draw_rating_flash ends it)
     if (startup_sync_due_ && mode_ == Mode::Decks) {
         startup_sync_due_ = false;
         sync_flow(true);
+    }
+    if (startup_update_due_ && !startup_sync_due_ && mode_ == Mode::Decks) {
+        startup_update_due_ = false;
+        update_flow(true);
     }
     // the answer saved in the background: show what the backend says
     if (job_pending_ && job_done_) {
@@ -368,7 +377,14 @@ bool App::frame(const Input& in) {
         case Mode::Buttons: on_buttons(in); break;
         case Mode::DeckMenu: on_deck_menu(in); break;
         case Mode::Optimise: on_optimise(in); break;
+        case Mode::Update: on_update(in); break;
         case Mode::Message:
+            // About has a second button: look for an update now
+            if (message_title_.compare(0, 6, "About ") == 0 &&
+                ((in.down & K_Y) || (in.touch_down && hit({20, 142, 280, 36}, in.tx, in.ty)))) {
+                update_flow(false);
+                break;
+            }
             if (in.down & (K_A | K_B) || in.touch_down) {
                 mode_ = message_return_;
                 if (mode_ == Mode::Decks) build_rows();
@@ -426,6 +442,152 @@ void App::progress(const std::string& title, const std::string& detail) {
     text_centered(bottom, fonts_, {0, 100, 320, 30}, "Please wait…", 16, t.dim);
     draws++;
     pf_.present(top, bottom);
+}
+
+// ---------------------------------------------------------------- updates
+// Once a day when the app opens (Settings > Check for updates), or on request
+// from About or Settings: asks GitHub for a newer release (app/updater.h),
+// shows its notes, and on A downloads and installs it (Platform::install_update).
+// Runs on the main thread like syncing, so it never overlaps a sync.
+
+void App::update_flow(bool automatic) {
+    Mode back = mode_ == Mode::Settings ? Mode::Settings : mode_ == Mode::Message ? message_return_ : Mode::Decks;
+    std::string asset = pf_.update_asset();
+    if (asset.empty()) {
+        if (!automatic)
+            show_message("Updates", "This copy can't update itself. New versions are at github.com/" CLAMSHELL_REPO
+                                    "/releases.", back);
+        return;
+    }
+    int64_t today = pf_.local_clock_ms() / 86400000;
+    if (automatic && (!settings_.check_updates || settings_.update_checked_day == today)) return;
+    if (!automatic) progress("Checking for updates…", "github.com/" CLAMSHELL_REPO);
+    std::string err;
+    std::optional<Release> rel;
+    bool ok = pf_.net_up(err) && find_update(ANKI3DS_VERSION, asset, rel, err);
+    pf_.net_down();
+    if (automatic) {
+        if (!ok) {
+            note("update check failed: " + err);  // quietly: it tries again next time the app opens
+            return;
+        }
+        settings_.update_checked_day = today;
+        settings_.save(settings_path_);
+        if (!rel) return;
+    } else if (!ok) {
+        show_error("Couldn't check for updates", err, back);
+        return;
+    } else if (!rel) {
+        show_message("No update", "You have the latest version, " ANKI3DS_VERSION_LABEL ".", back);
+        return;
+    }
+    update_ = rel;
+    update_installed_ = false;
+    update_status_.clear();
+    update_return_ = back;
+    update_scroll_ = 0;
+    mode_ = Mode::Update;
+    dirty = true;
+}
+
+void App::install_update_flow() {
+    if (!update_) return;
+    std::string err, version = update_->version;
+    int64_t last = 0;
+    bool installing = false;
+    auto shown = [&](size_t done, size_t total) {
+        if (!total) total = update_->size;
+        if (total && done >= total) {
+            if (!installing) progress("Installing Clamshell " + version + "…", "Don't turn off the 3DS.");
+            installing = true;
+            return true;
+        }
+        int64_t now = pf_.local_clock_ms();
+        if (now - last < 250 && done) return true;
+        last = now;
+        char line[96];
+        snprintf(line, sizeof line, "%.1f of %.1f MB. Don't turn off the 3DS.", done / 1048576.0, total / 1048576.0);
+        progress("Downloading Clamshell " + version + "…", line);
+        return true;
+    };
+    shown(0, update_->size);
+    bool ok = pf_.net_up(err) && pf_.install_update(update_->url, update_->size, shown, err);
+    pf_.net_down();
+    if (!ok) {
+        log_line("Update to " + version + " failed", err);
+        update_status_ = plain_error(err, settings_.endpoint);
+    } else {
+        log_line("Updated", "installed " + version);
+        update_installed_ = true;
+    }
+    dirty = true;
+}
+
+void App::on_update(const Input& in) {
+    if (!update_) {
+        mode_ = Mode::Decks;
+        return;
+    }
+    bool a = (in.down & K_A) || (in.touch_down && hit({20, 90, 280, 50}, in.tx, in.ty));
+    bool b = (in.down & K_B) || (in.touch_down && hit({20, 150, 280, 40}, in.tx, in.ty));
+    if (update_installed_) {
+        // close, and the platform starts the new version (or the user opens it again)
+        if (a) {
+            restart_requested_ = pf_.restart_after_exit();
+            quit_ = true;
+        } else if (b) {
+            mode_ = update_return_;
+            if (mode_ == Mode::Decks) build_rows();
+        }
+        dirty = true;
+        return;
+    }
+    if (in.down & (K_DOWN | K_UP)) {
+        int max_scroll = std::max(0, update_notes_end_ + update_scroll_ - 232);
+        update_scroll_ = std::clamp(update_scroll_ + ((in.down & K_DOWN) ? 40 : -40), 0, max_scroll);
+        dirty = true;
+    }
+    if (a) {
+        update_status_.clear();
+        install_update_flow();
+    } else if (b) {
+        mode_ = update_return_;
+        if (mode_ == Mode::Decks) build_rows();
+        dirty = true;
+    }
+}
+
+void App::draw_update() {
+    const Theme& t = theme(settings_.night);
+    top.resize(400, 240, t.bg);
+    bottom.resize(320, 240, t.bg);
+    if (!update_) return;
+    std::string name = "Clamshell " + update_->version;
+    if (update_installed_) {
+        bool restarts = pf_.update_asset() == "clamshell.cia";
+        text_centered(top, fonts_, {0, 70, 400, 30}, name + " is installed", 20, t.text, FACE_SANS_BOLD);
+        paragraph(top, fonts_, 40, 112, 320,
+                  restarts ? "Press A to restart Clamshell into the new version."
+                           : "Press A to close Clamshell, then open it again from the Homebrew Launcher.",
+                  15, t.dim);
+        button(bottom, fonts_, {{20, 90, 280, 50}, restarts ? "Restart now" : "Close Clamshell", "", "A"},
+               settings_.night);
+        button(bottom, fonts_, {{20, 150, 280, 40}, "Later", "", "B", t.hard}, settings_.night);
+        return;
+    }
+    std::string notes = update_->notes.empty() ? "No notes for this version." : update_->notes;
+    update_notes_end_ = (int)paragraph(top, fonts_, 24, 66 - update_scroll_, 352, notes, 13, t.text);
+    top.fill_rect(0, 0, 400, 60, t.bg);
+    text_centered(top, fonts_, {0, 12, 400, 26}, name + " is available", 20, t.text, FACE_SANS_BOLD);
+    std::string sub = std::string("You have ") + ANKI3DS_VERSION_LABEL + (update_->prerelease ? ". A test release." : ".");
+    if (update_notes_end_ > 236 || update_scroll_ > 0) sub += "  ▲ ▼ scroll";
+    text_centered(top, fonts_, {0, 38, 400, 18}, sub, 13, t.dim);
+    char size[32];
+    snprintf(size, sizeof size, "%.1f MB", update_->size / 1048576.0);
+    button(bottom, fonts_, {{20, 90, 280, 50}, "Install", size, "A"}, settings_.night);
+    button(bottom, fonts_, {{20, 150, 280, 40}, "Later", "", "B", t.hard}, settings_.night);
+    if (!update_status_.empty()) paragraph(bottom, fonts_, 20, 14, 280, update_status_, 13, t.again);
+    else paragraph(bottom, fonts_, 20, 20, 280, "Your cards and settings stay as they are.", 13, t.dim);
 }
 
 // ---------------------------------------------------------------- setup
@@ -2571,8 +2733,9 @@ void App::draw_done() {
 
 static const char* SETTING_NAMES[] = {"Text size",          "Night mode",        "Time zone",
                                       "Download images automatically", "Sync automatically", "Run card scripts",
-                                      "Buttons", "Sign in again", "Replace this 3DS copy with the server's", "About"};
-static const int SETTING_COUNT = 10;
+                                      "Buttons", "Sign in again", "Replace this 3DS copy with the server's",
+                                      "Check for updates", "About"};
+static const int SETTING_COUNT = 11;
 
 void App::on_settings(const Input& in) {
     if (in.down & K_DOWN) setting_sel_ = (setting_sel_ + 1) % SETTING_COUNT;
@@ -2628,6 +2791,10 @@ void App::on_settings(const Input& in) {
             }
             break;
         case 9:
+            if (delta) settings_.check_updates = !settings_.check_updates;
+            else if (activate) update_flow(false);
+            break;
+        case 10:
             if (activate)
                 show_message("About " APP_NAME,
                              std::string("Version " ANKI3DS_VERSION_LABEL ". ") +
@@ -2646,8 +2813,8 @@ void App::on_settings(const Input& in) {
                                       ? "Runs Anki's own backend (Anki 26.09.4) for scheduling and sync."
                                       : "Scheduling is a port of Anki 26.08 (FSRS, load balancer, fuzz) verified against "
                                         "the real engine.") +
-                                 "\fUses SQLite, zstd, mbedTLS, litehtml, QuickJS, stb, nanosvg, nlohmann/json, "
-                                 "Twemoji and DejaVu fonts.",
+                                 "\fUses SQLite, zstd, mbedTLS, curl, litehtml, QuickJS, stb, IJG libjpeg, libspng, zlib, "
+                                 "nanosvg, nlohmann/json, Twemoji and DejaVu fonts.",
                              Mode::Settings);
             break;
     }
@@ -2659,9 +2826,9 @@ void App::draw_settings() {
     top.resize(400, 240, t.bg);
     draw_header(top, "Settings", settings_.username);
     for (int i = 0; i < SETTING_COUNT; i++) {
-        int y = 27 + i * 21;
+        int y = 26 + i * 19;
         bool sel = i == setting_sel_;
-        if (sel) top.fill_round_rect(4, y, 392, 20, 6, t.accent);
+        if (sel) top.fill_round_rect(4, y, 392, 19, 6, t.accent);
         uint32_t tc = sel ? t.accent_text : t.text;
         text(top, fonts_, 14, (float)y + 2, SETTING_NAMES[i], 14, tc);
         std::string value;
@@ -2680,6 +2847,7 @@ void App::draw_settings() {
             case 5: value = settings_.run_scripts ? "On" : "Off"; break;
             case 6: value = "›"; break;
             case 7: value = settings_.hkey.empty() ? "Not signed in" : "Signed in"; break;
+            case 9: value = std::string("‹ ") + (settings_.check_updates ? "Daily" : "Off") + " ›"; break;
             default: break;
         }
         if (!value.empty()) text(top, fonts_, 386 - text_w(fonts_, value, 14), (float)y + 2, value, 14, tc);
@@ -2713,6 +2881,12 @@ void App::draw_settings() {
             help = "Downloads the whole collection from the sync server again. Reviews on this 3DS that haven't "
                    "been synced will be lost.";
             break;
+        case 9:
+            help = pf_.update_asset().empty()
+                       ? "This copy can't update itself: get new versions from github.com/" CLAMSHELL_REPO "/releases."
+                       : "Once a day, when Clamshell opens, look on GitHub for a newer version and offer to install it. "
+                         "◀ ▶: daily or off. A: look now.";
+            break;
         default: help = "Version " ANKI3DS_VERSION_LABEL ". Expect rough edges."; break;
     }
     paragraph(bottom, fonts_, 12, 12, 296, help, 14, t.text);
@@ -2742,12 +2916,14 @@ void App::draw_message() {
             bottom.draw_image(*img, 24, 12, 72, 72);
         text(bottom, fonts_, 112, 22, APP_NAME, 24, t.text, FACE_SANS_BOLD);
         text(bottom, fonts_, 113, 56, "Version " ANKI3DS_VERSION_LABEL, 13, t.dim);
-        button(bottom, fonts_, {{20, 98, 280, 46}, "OK", "", "A"}, settings_.night);
+        button(bottom, fonts_, {{20, 94, 280, 42}, "OK", "", "A"}, settings_.night);
+        button(bottom, fonts_, {{20, 142, 280, 36}, "Check for updates", "", "Y", t.hard}, settings_.night);
     } else {
         button(bottom, fonts_, {{20, 90, 280, 50}, "OK", "", "A"}, settings_.night);
     }
     if (ff != std::string::npos)
-        paragraph(bottom, fonts_, 24, 160, 272, message_body_.substr(ff + 1), 11, t.dim);
+        paragraph(bottom, fonts_, 24, message_title_.compare(0, 6, "About ") == 0 ? 186 : 160, 272,
+                  message_body_.substr(ff + 1), 11, t.dim);
 }
 
 // After a rating, a round badge in the middle of the top screen, over the
@@ -2828,6 +3004,7 @@ void App::draw() {
         case Mode::DeckMenu: draw_deck_menu(); break;
         case Mode::Optimise: draw_optimise(); break;
         case Mode::Message: draw_message(); break;
+        case Mode::Update: draw_update(); break;
         case Mode::ConfirmDownload: {
             const Theme& t = theme(settings_.night);
             top.resize(400, 240, t.bg);

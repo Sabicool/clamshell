@@ -4,7 +4,7 @@
 
 An Anki-compatible flashcard client for the New Nintendo 3DS. Clamshell is unofficial: it works with your [Anki](https://apps.ankiweb.net/) collection, but isn't made by the Anki team. It runs Anki's own backend (the Rust code at the heart of desktop Anki, compiled for the 3DS), so your collection is scheduled, rendered and synced by Anki itself; Clamshell adds an interface made for the console and a card renderer that shows cards' HTML, CSS, images, MathJax and template JavaScript.
 
-**Status: alpha (0.6.1).** It works day to day on a New 3DS, but expect rough edges, and keep backups of your collection as you would with any new client. It needs a New 3DS or New 2DS XL.
+**Status: alpha (0.7.0).** It works day to day on a New 3DS, but expect rough edges, and keep backups of your collection as you would with any new client. It needs a New 3DS or New 2DS XL.
 
 <p align="center"><img src="docs/screenshots/overview.png" alt="Deck list, a card with a stacked fraction, a card with an image, and night mode" width="100%"></p>
 <p align="center"><img src="docs/screenshots/features.png" alt="The More menu, the stylus scratchpad, the magnifier and button settings" width="100%"></p>
@@ -35,10 +35,12 @@ Then point desktop Anki at it (Preferences → Syncing → Self-hosted sync serv
 
 You need a New 3DS or New 2DS XL with the Homebrew Launcher (any custom firmware set-up, e.g. from [3ds.hacks.guide](https://3ds.hacks.guide/)). The original 3DS and 2DS don't have the memory or speed for Anki's backend.
 
-1. **Install the app.** Download `clamshell.3dsx` from the [latest release](https://github.com/Sabicool/clamshell/releases) and copy it to `sdmc:/3ds/` on the SD card.
+1. **Install the app.** From the [latest release](https://github.com/Sabicool/clamshell/releases), either install `clamshell.cia` with FBI so Clamshell is on the HOME Menu, or copy `clamshell.3dsx` to `sdmc:/3ds/` to open it from the Homebrew Launcher.
 2. **Sync desktop Anki** so AnkiWeb has your latest reviews.
 3. **On the 3DS**, open Clamshell from the Homebrew Launcher, choose **Sign in to AnkiWeb**, and enter your AnkiWeb email and password. It downloads your collection; a large one takes a few minutes over the 3DS's Wi-Fi. (Using your own sync server instead? Choose **Use my own sync server** and enter its address too; see [Syncing and AnkiWeb](#syncing-and-ankiweb).)
 4. **Check the clock.** The 3DS has no time zone setting, so the app uses the one desktop Anki recorded (Settings → Time zone, marked *auto*). If the time on the deck list is wrong, fix the 3DS's date and time in System Settings; servers refuse to sync when clocks are more than five minutes apart.
+
+**Updates:** once a day, when it opens, Clamshell looks on GitHub for a newer release and offers to install it, showing what changed. The CIA installs itself and restarts; the 3dsx replaces itself and asks you to open it again. Your collection and settings aren't touched. Settings → Check for updates turns this off, and About → Check for updates looks straight away.
 
 Clamshell syncs when it opens and after you finish studying (Settings → Sync automatically changes this), or press **X** on the deck list any time. If it can't reach the server, for example with no Wi-Fi, it says so on the deck list and you can carry on studying. Anything that goes wrong is written to `sdmc:/3ds/clamshell/log.txt`. For reporting problems, the same folder also has `timing.txt` (how long each step of studying took, including slow images and SD card operations), `net-log.txt` (each sync request's timings) and, if the app ever has to stop, `crash.txt` with the reason.
 
@@ -65,7 +67,7 @@ To just try it without a server, close desktop Anki and copy your `collection.an
 - **No audio, no typing in the answer, no card editing**, and animated GIF/WebP images show their first frame.
 - **Buttons inside cards can't be tapped**, because cards are on the top screen, which isn't a touch screen. The keys and *Show extra sections* (which appears only on cards that have such sections) cover the common cases (Malleus, AnKing).
 - **Images live in 256 subfolders** of `collection.media` (`3f/name.webp`), not in one flat folder as on desktop. The 3DS can't find files past roughly the 7,400th in a single folder of Anki's media, and every lookup reads the folder from the start. Images Clamshell downloads go into subfolders. Images copied onto the card by hand, or by a version before 0.6.1, can be moved with `tools/shard_media.py` on a computer; otherwise *Download missing images* (deck menu) fetches the ones the 3DS can't reach again.
-- **The first showing of a large image is slow**: decoding it takes the 3DS up to a second or two. Each image is cached at screen size after that, and **Optimise images** (deck menu) caches a day's images ahead of time.
+- **The first showing of a large image is slow**: decoding it takes the 3DS up to a second or two. Each image is cached at screen size after that, and **Optimise images** (deck menu) caches a day's images ahead of time. JPEGs and PNGs are shrunk to screen size as they're read, so scanned pages of any size show; images over 60 million pixels, and progressive JPEGs over 8 million, are skipped.
 - **Rendering differs from a browser in places**: bordered boxes aren't rounded, semi-bold text may look lighter, and some flexbox layouts aren't supported. `tools/renderdiff.py` puts a card as headless Chrome draws it beside Clamshell's rendering, to find these.
 - **MathJax is approximated**: symbols, Greek, sub- and superscripts, stacked fractions, roots and `\ce{}` work; more complex layouts show as plain text.
 - The 3DS's maths library can, in rare edge cases, round an interval one day differently from desktop, as AnkiDroid's can.
@@ -83,7 +85,7 @@ On the 3DS, the collection, scheduling and sync are Anki's own code. Clamshell a
 
 ## Building
 
-Every push to GitHub is built and tested by a GitHub Action, and pushing a version tag (`v0.4.0`, matching `core/version.h`) publishes a release with `clamshell.3dsx` (the build on Anki's backend) attached.
+Every push to GitHub is built and tested by a GitHub Action, and pushing a version tag (`v0.4.0`, matching `core/version.h`) publishes a release with `clamshell.cia` and `clamshell.3dsx` (the build on Anki's backend) attached. The in-app updater downloads these.
 
 Desktop tools and tests (macOS or Linux, with a C++17 compiler and libcurl):
 
@@ -137,6 +139,6 @@ make -C 3ds anki
 
 ## Licence
 
-AGPL-3.0-or-later (see [LICENSE](LICENSE)), because it ports code from Anki, which is AGPL-3.0-or-later. Bundled third-party code keeps its own licence: SQLite (public domain), zstd (BSD), mbedTLS (Apache-2.0), litehtml and gumbo (BSD/Apache-2.0), QuickJS-ng (MIT), libwebp (BSD), nlohmann/json (MIT), stb (public domain/MIT), nanosvg (zlib), Roboto (Apache-2.0), DejaVu fonts (Bitstream Vera licence), Twemoji emoji images (CC-BY 4.0, by Twitter and contributors, fetched by `tools/fetch_emoji.py`) and the Mozilla CA bundle (MPL-2.0).
+AGPL-3.0-or-later (see [LICENSE](LICENSE)), because it ports code from Anki, which is AGPL-3.0-or-later. Bundled third-party code keeps its own licence: SQLite (public domain), zstd (BSD), mbedTLS (Apache-2.0), litehtml and gumbo (BSD/Apache-2.0), QuickJS-ng (MIT), libwebp (BSD), libjpeg (IJG licence; this software is based in part on the work of the Independent JPEG Group), libspng (BSD-2-Clause), zlib (zlib), curl (curl licence, inside Anki's backend), nlohmann/json (MIT), stb (public domain/MIT), nanosvg (zlib), Roboto (Apache-2.0), DejaVu fonts (Bitstream Vera licence), Twemoji emoji images (CC-BY 4.0, by Twitter and contributors, fetched by `tools/fetch_emoji.py`) and the Mozilla CA bundle (MPL-2.0).
 
 This project isn't made or endorsed by Ankitects or the Anki team.

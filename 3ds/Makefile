@@ -24,6 +24,7 @@ ARCH := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 # -ffp-contract=off keeps float rounding identical to desktop Anki's scheduler.
 COMMON := $(EXTRA_FLAGS) -MMD -MP -O2 -g -mword-relocations -ffunction-sections -fdata-sections -ffp-contract=off $(ARCH) -D__3DS__ \
 	-I$(DEVKITPRO)/libctru/include -I$(ROOT)/app -I$(ROOT)/core -I$(ROOT)/core/render -I$(ROOT)/core/js -I$(TP)/quickjs -I$(TP)/libwebp/src -I$(TP)/libwebp -I$(TP) -I$(TP)/sqlite -I$(TP)/zstd \
+	-I$(TP)/libjpeg -I$(TP)/spng -I$(TP)/zlib -DSPNG_STATIC \
 	-I$(TP)/litehtml/include -I$(TP)/litehtml/include/litehtml \
 	-I$(TP)/litehtml/src/gumbo/include -I$(TP)/litehtml/src/gumbo/include/gumbo \
 	-I$(TP)/mbedtls/include -Isource \
@@ -44,12 +45,14 @@ LH_SRC := $(wildcard $(TP)/litehtml/src/*.cpp)
 GUMBO_SRC := $(wildcard $(TP)/litehtml/src/gumbo/*.c)
 QJS_SRC := $(wildcard $(TP)/quickjs/*.c)
 WEBP_SRC := $(wildcard $(TP)/libwebp/src/dec/*.c $(TP)/libwebp/src/dsp/*.c $(TP)/libwebp/src/utils/*.c $(TP)/libwebp/src/demux/*.c)
+# JPEG and PNG decoders that can shrink as they decode (core/render/card_view.cpp)
+IMG_SRC := $(wildcard $(TP)/libjpeg/*.c $(TP)/spng/*.c $(TP)/zlib/*.c)
 ZSTD_SRC := $(wildcard $(TP)/zstd/common/*.c $(TP)/zstd/compress/*.c $(TP)/zstd/decompress/*.c)
 MBED_SRC := $(filter-out %/net_sockets.c %/timing.c,$(wildcard $(TP)/mbedtls/library/*.c))
 
 obj = $(patsubst %,$(BUILD)/%.o,$(subst ../,,$(1)))
 OBJS := $(call obj,$(APP_SRC)) $(call obj,$(CORE_SRC)) $(call obj,$(LH_SRC)) $(call obj,$(GUMBO_SRC)) \
-	$(call obj,$(QJS_SRC)) $(call obj,$(WEBP_SRC))
+	$(call obj,$(QJS_SRC)) $(call obj,$(WEBP_SRC)) $(call obj,$(IMG_SRC))
 ifeq ($(BRIDGE),)
 OBJS += $(call obj,$(ZSTD_SRC)) $(call obj,$(MBED_SRC)) $(BUILD)/third_party/sqlite/sqlite3.c.o
 else
@@ -59,6 +62,8 @@ else
 # The bridge also carries copies of some libctru objects, hence
 # --allow-multiple-definition. Its Rust code uses pthread-3ds under renamed
 # rs_pthread_* symbols, so C and C++ code here keeps libctru's pthread.
+# libcurl's headers, from the bridge's build (http_bridge.cpp uses its curl for updates)
+CXXFLAGS += -I$(abspath $(dir $(BRIDGE))../https-prefix/include)
 LIBS := $(BRIDGE) -Wl,--wrap=time -Wl,--wrap=clock_gettime -Wl,--allow-multiple-definition $(LIBS)
 endif
 
@@ -83,6 +88,10 @@ anki-selftest: anki-bridge-check
 # art/icon.png (48x48) and art/jingle.wav (up to 3 s) for the HOME Menu's banner and sound.
 APP_UNIQUE_ID := 0xC1A55
 cia: anki
+	@$(MAKE) --no-print-directory cia-pack
+# packs an already built clamshell-anki.elf (CI builds and packs on different machines)
+cia-pack:
+	@mkdir -p build-anki
 	@command -v makerom >/dev/null && command -v bannertool >/dev/null || { echo "cia needs makerom and bannertool on the PATH" >&2; exit 1; }
 	@bannertool makebanner -i art/banner.png -a art/jingle.wav -o build-anki/banner.bnr >/dev/null
 	@bannertool makesmdh -s "$(APP_TITLE)" -l "$(APP_DESC)" -p "$(APP_AUTHOR)" -i art/icon.png -o build-anki/icon.icn >/dev/null

@@ -12,6 +12,7 @@ The emulator must be in portable mode (a `user` folder next to Azahar.app).
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -131,6 +132,15 @@ def main():
             if os.environ.get("EMU_SCRIPT"):
                 script = open(os.environ["EMU_SCRIPT"]).read().replace("{ENDPOINT}", ENDPOINT)
             open(os.path.join(sd, "selftest.txt"), "w").write(script)
+            # the emulator can't look names up: give the update check GitHub's addresses
+            hosts = []
+            for h in ("api.github.com", "github.com", "release-assets.githubusercontent.com",
+                      "objects.githubusercontent.com"):
+                try:
+                    hosts.append(f"{h} {socket.gethostbyname(h)}")
+                except OSError:
+                    pass
+            open(os.path.join(sd, "hosts.txt"), "w").write("\n".join(hosts) + "\n")
             # Azahar fails to load paths containing spaces, so copy the build
             selftest = os.path.join(tmp, "clamshell-selftest.3dsx")
             shutil.copy(os.path.join(ROOT, "3ds", "clamshell-selftest.3dsx"), selftest)

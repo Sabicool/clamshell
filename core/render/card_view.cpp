@@ -33,6 +33,12 @@
 #include "webp/decode.h"
 #include "webp/demux.h"
 
+#include <csetjmp>
+extern "C" {
+#include "jpeglib.h"
+}
+#include "spng.h"
+
 namespace anki {
 
 using namespace litehtml;
@@ -381,6 +387,169 @@ std::shared_ptr<Image> decode_webp(const std::vector<uint8_t>& buf) {
     return img;
 }
 
+// ------------------------------------------------- JPEG and PNG, shrunk as read
+// Scanned pages are often 6 to 15 million pixels; decoded whole (as stb_image
+// does) that's 24 to 60 MB, more than a 3DS can spare. These read the file a
+// row at a time and average the rows down to the size shown, so memory goes
+// with the screen, not the source. JPEGs are first scaled by 1/2, 1/4 or 1/8
+// inside the decoder, which also makes them several times quicker.
+
+// Averages rows of a sw x sh RGBA image down to tw x th as they arrive.
+struct RowShrinker {
+    int sw, sh, tw, th, ty = 0, rows = 0;
+    std::vector<int> col;          // source column -> target column
+    std::vector<uint32_t> per_col;  // source columns in each target column
+    std::vector<uint32_t> acc;      // sums for the target row being built
+    std::shared_ptr<Image> img;
+    RowShrinker(int sw_, int sh_) : sw(sw_), sh(sh_) {
+        fit(sw, sh, tw, th);
+        col.resize(sw);
+        per_col.assign(tw, 0);
+        for (int x = 0; x < sw; x++) per_col[col[x] = (int)((int64_t)x * tw / sw)]++;
+        acc.assign((size_t)tw * 4, 0);
+        img = std::make_shared<Image>();
+        img->w = tw;
+        img->h = th;
+        img->px.resize((size_t)tw * th);
+    }
+    void flush() {
+        if (rows && ty < th) {
+            uint32_t* out = &img->px[(size_t)ty * tw];
+            for (int x = 0; x < tw; x++) {
+                uint32_t n = per_col[x] * rows, *a = &acc[(size_t)x * 4];
+                out[x] = rgba((uint8_t)(a[0] / n), (uint8_t)(a[1] / n), (uint8_t)(a[2] / n), (uint8_t)(a[3] / n));
+            }
+        }
+        std::fill(acc.begin(), acc.end(), 0);
+        rows = 0;
+    }
+    // row y of the source, sw RGBA pixels
+    void add(int y, const uint8_t* p) {
+        int t = (int)((int64_t)y * th / sh);
+        if (t != ty) {
+            flush();
+            ty = t;
+        }
+        for (int x = 0; x < sw; x++, p += 4) {
+            uint32_t* a = &acc[(size_t)col[x] * 4];
+            a[0] += p[0], a[1] += p[1], a[2] += p[2], a[3] += p[3];
+        }
+        rows++;
+    }
+    std::shared_ptr<Image> finish() {
+        flush();
+        return img;
+    }
+};
+
+// Sizes past these aren't tried: decoding takes too long on a 3DS (about a
+// second per 5 million pixels), or a progressive JPEG needs its whole image
+// in memory (about 3 bytes a pixel).
+const int64_t MAX_STREAMED_PIXELS = 60000000;
+const int64_t MAX_PROGRESSIVE_JPEG_PIXELS = 8000000;
+
+struct JpegError {
+    jpeg_error_mgr mgr;
+    jmp_buf jump;
+};
+void jpeg_error_jump(j_common_ptr c) { longjmp(((JpegError*)c->err)->jump, 1); }
+void jpeg_no_message(j_common_ptr, int) {}
+
+// Everything libjpeg touches is set up before setjmp, so a longjmp back here
+// skips no destructors.
+std::shared_ptr<Image> decode_jpeg(FILE* f) {
+    jpeg_decompress_struct cinfo;
+    JpegError err;
+    std::unique_ptr<RowShrinker> shrink;
+    std::vector<uint8_t> line, rgba_row;
+    cinfo.err = jpeg_std_error(&err.mgr);
+    err.mgr.error_exit = jpeg_error_jump;
+    err.mgr.emit_message = jpeg_no_message;
+    if (setjmp(err.jump)) {
+        jpeg_destroy_decompress(&cinfo);
+        return nullptr;
+    }
+    jpeg_create_decompress(&cinfo);
+    jpeg_stdio_src(&cinfo, f);
+    jpeg_read_header(&cinfo, TRUE);
+    int64_t px = (int64_t)cinfo.image_width * cinfo.image_height;
+    if (px > MAX_STREAMED_PIXELS || (cinfo.progressive_mode && px > MAX_PROGRESSIVE_JPEG_PIXELS)) {
+        jpeg_destroy_decompress(&cinfo);
+        return nullptr;
+    }
+    bool cmyk = cinfo.jpeg_color_space == JCS_CMYK || cinfo.jpeg_color_space == JCS_YCCK;
+    cinfo.out_color_space = cmyk ? JCS_CMYK : JCS_RGB;
+    // the most the decoder can scale by while staying at least the size shown
+    int tw, th;
+    fit((int)cinfo.image_width, (int)cinfo.image_height, tw, th);
+    cinfo.scale_num = 1;
+    cinfo.scale_denom = 1;
+    for (unsigned d : {8u, 4u, 2u})
+        if (cinfo.image_width / d >= (unsigned)tw && cinfo.image_height / d >= (unsigned)th) {
+            cinfo.scale_denom = d;
+            break;
+        }
+    cinfo.dct_method = JDCT_IFAST;
+    cinfo.do_fancy_upsampling = FALSE;
+    jpeg_start_decompress(&cinfo);
+    int w = (int)cinfo.output_width, h = (int)cinfo.output_height, comps = cinfo.output_components;
+    shrink.reset(new RowShrinker(w, h));
+    line.resize((size_t)w * comps);
+    rgba_row.resize((size_t)w * 4);
+    bool adobe = cinfo.saw_Adobe_marker;
+    while (cinfo.output_scanline < cinfo.output_height) {
+        int y = (int)cinfo.output_scanline;
+        JSAMPROW row = line.data();
+        if (jpeg_read_scanlines(&cinfo, &row, 1) != 1) break;
+        uint8_t* o = rgba_row.data();
+        const uint8_t* i = line.data();
+        for (int x = 0; x < w; x++, o += 4, i += comps) {
+            if (comps == 4) {  // CMYK; Adobe's files store it inverted
+                int c = i[0], m = i[1], yy = i[2], k = i[3];
+                if (!adobe) c = 255 - c, m = 255 - m, yy = 255 - yy, k = 255 - k;
+                o[0] = (uint8_t)(c * k / 255), o[1] = (uint8_t)(m * k / 255), o[2] = (uint8_t)(yy * k / 255);
+            } else if (comps == 3) {
+                o[0] = i[0], o[1] = i[1], o[2] = i[2];
+            } else {
+                o[0] = o[1] = o[2] = i[0];
+            }
+            o[3] = 255;
+        }
+        shrink->add(y, rgba_row.data());
+    }
+    jpeg_finish_decompress(&cinfo);
+    jpeg_destroy_decompress(&cinfo);
+    return shrink->finish();
+}
+
+// nullptr if it isn't a PNG this can read (interlaced ones are left to stb_image)
+std::shared_ptr<Image> decode_png(FILE* f) {
+    spng_ctx* ctx = spng_ctx_new(0);
+    if (!ctx) return nullptr;
+    std::shared_ptr<Image> img;
+    spng_ihdr ihdr;
+    size_t row_bytes = 0;
+    spng_set_crc_action(ctx, SPNG_CRC_USE, SPNG_CRC_USE);  // show slightly damaged files anyway
+    spng_set_chunk_limits(ctx, 4 << 20, 16 << 20);
+    if (spng_set_png_file(ctx, f) == 0 && spng_get_ihdr(ctx, &ihdr) == 0 && !ihdr.interlace_method &&
+        (int64_t)ihdr.width * ihdr.height <= MAX_STREAMED_PIXELS &&
+        spng_decoded_image_size(ctx, SPNG_FMT_RGBA8, &row_bytes) == 0 &&
+        spng_decode_image(ctx, nullptr, 0, SPNG_FMT_RGBA8, SPNG_DECODE_TRNS | SPNG_DECODE_PROGRESSIVE) == 0) {
+        RowShrinker shrink((int)ihdr.width, (int)ihdr.height);
+        std::vector<uint8_t> row((size_t)ihdr.width * 4);
+        int r = 0;
+        for (int y = 0; y < (int)ihdr.height; y++) {
+            r = spng_decode_row(ctx, row.data(), row.size());
+            if (r != 0 && r != SPNG_EOI) break;
+            shrink.add(y, row.data());
+            if (r == SPNG_EOI) break;
+        }
+        if (r == 0 || r == SPNG_EOI) img = shrink.finish();
+    }
+    spng_ctx_free(ctx);
+    return img;
+}
+
 thread_local long t_file_bytes = -1;  // size of the file decode_file last read, -1 if it couldn't
 
 std::shared_ptr<Image> decode_file(const std::string& path, const std::string& name) {
@@ -403,13 +572,25 @@ std::shared_ptr<Image> decode_file(const std::string& path, const std::string& n
         if (doc) nsvgDelete(doc);
         return img;
     }
-    // read the file once, then decode from memory
+    // read the file once, then decode from memory; JPEGs and PNGs are read
+    // a row at a time instead, whatever their size
     std::vector<uint8_t> buf;
     if (FILE* f = fopen(path.c_str(), "rb")) {
         fseek(f, 0, SEEK_END);
         long sz = ftell(f);
         fseek(f, 0, SEEK_SET);
         t_file_bytes = sz;
+        unsigned char magic[8] = {};
+        size_t got = fread(magic, 1, sizeof magic, f);
+        fseek(f, 0, SEEK_SET);
+        std::shared_ptr<Image> img;
+        if (got >= 3 && magic[0] == 0xFF && magic[1] == 0xD8 && magic[2] == 0xFF) img = decode_jpeg(f);
+        else if (got == 8 && memcmp(magic, "\x89PNG\r\n\x1a\n", 8) == 0) img = decode_png(f);
+        if (img) {
+            fclose(f);
+            return img;
+        }
+        fseek(f, 0, SEEK_SET);
         if (sz > 12 && sz < 8 * 1024 * 1024) {
             buf.resize((size_t)sz);
             if (fread(buf.data(), 1, buf.size(), f) != buf.size()) buf.clear();
@@ -544,13 +725,30 @@ std::vector<uint8_t> qoi_encode(const Image& img, uint64_t source_size) {
 // Stands in for the copy of an image that's on the SD card but can't be shown
 // (too big, or a format we can't read), so it isn't looked for again: on a 3DS
 // each look in collection.media costs about two seconds.
-const char CACHE_UNREADABLE[4] = {'C', 'L', 'I', '0'};
+// Version 1: before 0.6.2 big JPEGs and PNGs couldn't be read, so the "CLI0"
+// markers written then are tried again once (stale_unreadable_marker).
+const char CACHE_UNREADABLE[4] = {'C', 'L', 'I', '1'};
+const char CACHE_UNREADABLE_OLD[4] = {'C', 'L', 'I', '0'};
+
+// True (and the file removed) if path holds a "CLI0" marker.
+bool stale_unreadable_marker(const std::string& path) {
+    char b[5];
+    size_t n = 0;
+    if (FILE* f = fopen(path.c_str(), "rb")) {
+        n = fread(b, 1, sizeof b, f);
+        fclose(f);
+    }
+    if (n != 4 || memcmp(b, CACHE_UNREADABLE_OLD, 4) != 0) return false;
+    remove(path.c_str());
+    return true;
+}
 
 // The copy is written whole under a temporary name, then renamed, so a power
 // cut never leaves half a copy. False if it couldn't be written.
 bool write_cache_file_impl(const Image& img, const std::string& path) {
     struct stat st;
-    if (stat(path.c_str(), &st) == 0) return true;  // already there (FAT's rename won't replace it)
+    if (stat(path.c_str(), &st) == 0 && !stale_unreadable_marker(path))
+        return true;  // already there (FAT's rename won't replace it)
     std::string tmp = path + ".tmp";
     FILE* f = fopen(tmp.c_str(), "wb");
     if (!f) return false;
@@ -719,7 +917,7 @@ int cache_media_image(const std::string& media_dir, const std::string& name) {
     std::string dir, cached = cache_path(name, &dir);
     if (FILE* f = fopen(cached.c_str(), "rb")) {
         fclose(f);
-        return 0;
+        if (!stale_unreadable_marker(cached)) return 0;
     }
     make_cache_dir(dir);
     std::shared_ptr<Image> img;

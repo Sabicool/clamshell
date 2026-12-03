@@ -1,6 +1,7 @@
 # Builds Clamshell and checks it against Anki on every push. Pushing a tag like
 # v0.4.0 (matching core/version.h) also publishes a GitHub release with the
-# build on Anki's own backend attached as clamshell.3dsx.
+# build on Anki's own backend attached as clamshell.cia (installable, and what
+# the in-app updater downloads) and clamshell.3dsx (for the Homebrew Launcher).
 name: Build and test
 
 on:
@@ -89,11 +90,41 @@ jobs:
         with:
           name: clamshell-anki-3dsx
           path: 3ds/clamshell-anki.3dsx
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clamshell-anki-elf
+          path: 3ds/clamshell-anki.elf
+
+  # The prebuilt makerom needs a newer C library than the devkitARM image has.
+  build-cia:
+    name: Installable CIA
+    needs: build-3ds-anki
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: clamshell-anki-elf
+          path: 3ds
+      - name: Install makerom and bannertool
+        run: |
+          mkdir -p /tmp/ctr && cd /tmp/ctr
+          curl -fsSLo makerom.zip https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.19.0/makerom-v0.19.0-ubuntu_x86_64.zip
+          curl -fsSLo bannertool.zip https://github.com/diasurgical/bannertool/releases/download/1.2.0/bannertool.zip
+          unzip -o -q makerom.zip && unzip -o -q bannertool.zip
+          sudo install -m 755 makerom /usr/local/bin/makerom
+          sudo install -m 755 linux-x86_64/bannertool /usr/local/bin/bannertool
+      - name: Build clamshell.cia
+        run: make -C 3ds cia-pack
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clamshell-cia
+          path: 3ds/clamshell.cia
 
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, build-3ds, build-3ds-anki]
+    needs: [test, build-3ds, build-3ds-anki, build-cia]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -108,13 +139,16 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: clamshell-anki-3dsx
+      - uses: actions/download-artifact@v4
+        with:
+          name: clamshell-cia
       - name: Name it clamshell.3dsx
         run: mv clamshell-anki.3dsx clamshell.3dsx
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: >
-          gh release create "$GITHUB_REF_NAME" clamshell.3dsx
+          gh release create "$GITHUB_REF_NAME" clamshell.cia clamshell.3dsx
           --title "Clamshell $GITHUB_REF_NAME"
           --generate-notes
           --prerelease
