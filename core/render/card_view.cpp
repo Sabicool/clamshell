@@ -1,5 +1,6 @@
 #include <chrono>
 #include "card_view.h"
+#include "media_path.h"
 
 #include <algorithm>
 #include <cmath>
@@ -123,7 +124,7 @@ std::string io_fallback(const std::string& html, const std::string& media_dir) {
         if (end != std::string::npos) {
             std::string name = url_decode(html.substr(src + 5, end - src - 5));
             int w, h, n;
-            std::string ipath = media_dir + "/" + name;
+            std::string ipath = media_read_path(media_dir, name);
             if (stbi_info(ipath.c_str(), &w, &h, &n) || webp_info(ipath, w, h)) {
                 img_w = (float)w;
                 img_h = (float)h;
@@ -685,7 +686,7 @@ std::shared_ptr<Image> load_media_image(const std::string& media_dir, const std:
     }
     auto t0 = std::chrono::steady_clock::now();
     try {
-        img = decode_file(key, name);
+        img = decode_file(media_read_path(media_dir, name), name);
     } catch (const std::bad_alloc&) {
         img = nullptr;  // not enough memory for this one: show the card without it
     }
@@ -723,7 +724,7 @@ int cache_media_image(const std::string& media_dir, const std::string& name) {
     make_cache_dir(dir);
     std::shared_ptr<Image> img;
     try {
-        img = decode_file(media_dir + "/" + name, name);
+        img = decode_file(media_read_path(media_dir, name), name);
         if (!img) {
             if (t_file_bytes > 0) write_cache_file_impl(Image(), cached);  // there but unshowable: don't look again
             return -1;

@@ -4,7 +4,7 @@
 
 An Anki-compatible flashcard client for the New Nintendo 3DS. Clamshell is unofficial: it works with your [Anki](https://apps.ankiweb.net/) collection, but isn't made by the Anki team. It runs Anki's own backend (the Rust code at the heart of desktop Anki, compiled for the 3DS), so your collection is scheduled, rendered and synced by Anki itself; Clamshell adds an interface made for the console and a card renderer that shows cards' HTML, CSS, images, MathJax and template JavaScript.
 
-**Status: alpha (0.6.0).** It works day to day on a New 3DS, but expect rough edges, and keep backups of your collection as you would with any new client. It needs a New 3DS or New 2DS XL.
+**Status: alpha (0.6.1).** It works day to day on a New 3DS, but expect rough edges, and keep backups of your collection as you would with any new client. It needs a New 3DS or New 2DS XL.
 
 <p align="center"><img src="docs/screenshots/overview.png" alt="Deck list, a card with a stacked fraction, a card with an image, and night mode" width="100%"></p>
 <p align="center"><img src="docs/screenshots/features.png" alt="The More menu, the stylus scratchpad, the magnifier and button settings" width="100%"></p>
@@ -42,7 +42,7 @@ You need a New 3DS or New 2DS XL with the Homebrew Launcher (any custom firmware
 
 Clamshell syncs when it opens and after you finish studying (Settings → Sync automatically changes this), or press **X** on the deck list any time. If it can't reach the server, for example with no Wi-Fi, it says so on the deck list and you can carry on studying. Anything that goes wrong is written to `sdmc:/3ds/clamshell/log.txt`. For reporting problems, the same folder also has `timing.txt` (how long each step of studying took, including slow images and SD card operations), `net-log.txt` (each sync request's timings) and, if the app ever has to stop, `crash.txt` with the reason.
 
-To just try it without a server, close desktop Anki and copy your `collection.anki2` (and any images, from `collection.media`) into `sdmc:/3ds/clamshell/`. The app opens it directly, but reviews made that way can't be synced back.
+To just try it without a server, close desktop Anki and copy your `collection.anki2` (and any images, from `collection.media`) into `sdmc:/3ds/clamshell/`. The app opens it directly, but reviews made that way can't be synced back. If you copy more than a few thousand images, run `python3 tools/shard_media.py <card>/3ds/clamshell/collection.media` afterwards with the card still in the computer (see below).
 
 ## Controls
 
@@ -64,7 +64,8 @@ To just try it without a server, close desktop Anki and copy your `collection.an
 - **No Chinese, Japanese or Korean text yet.** The bundled DejaVu fonts don't include those characters, so they show as placeholder boxes.
 - **No audio, no typing in the answer, no card editing**, and animated GIF/WebP images show their first frame.
 - **Buttons inside cards can't be tapped**, because cards are on the top screen, which isn't a touch screen. The keys and *Show extra sections* (which appears only on cards that have such sections) cover the common cases (Malleus, AnKing).
-- **The first showing of an image is slow on a large collection**: finding one file among many thousands in `collection.media` takes the 3DS about two seconds. Each image is cached after that, and **Optimise images** (deck menu) caches a day's images ahead of time.
+- **Images live in 256 subfolders** of `collection.media` (`3f/name.webp`), not in one flat folder as on desktop. The 3DS can't find files past roughly the 7,400th in a single folder of Anki's media, and every lookup reads the folder from the start. Images Clamshell downloads go into subfolders. Images copied onto the card by hand, or by a version before 0.6.1, can be moved with `tools/shard_media.py` on a computer; otherwise *Download missing images* (deck menu) fetches the ones the 3DS can't reach again.
+- **The first showing of a large image is slow**: decoding it takes the 3DS up to a second or two. Each image is cached at screen size after that, and **Optimise images** (deck menu) caches a day's images ahead of time.
 - **Rendering differs from a browser in places**: bordered boxes aren't rounded, semi-bold text may look lighter, and some flexbox layouts aren't supported. `tools/renderdiff.py` puts a card as headless Chrome draws it beside Clamshell's rendering, to find these.
 - **MathJax is approximated**: symbols, Greek, sub- and superscripts, stacked fractions, roots and `\ce{}` work; more complex layouts show as plain text.
 - The 3DS's maths library can, in rare edge cases, round an interval one day differently from desktop, as AnkiDroid's can.

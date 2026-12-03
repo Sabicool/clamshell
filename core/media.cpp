@@ -1,4 +1,5 @@
 #include "media.h"
+#include "media_path.h"
 
 #include <dirent.h>
 #include <sys/stat.h>
@@ -108,12 +109,28 @@ std::vector<std::string> missing_media_for_cards(Collection& col, const std::vec
         media_dir);
 }
 
-std::vector<std::string> missing_files(const std::vector<std::string>& names, const std::string& media_dir) {
+// Every file name in the media folder: its subfolders, and the flat folder older
+// versions used. (A 3DS may not list all of a very large flat folder; those files
+// then count as missing and are fetched again into a subfolder, where it can read them.)
+static std::set<std::string> present_media(const std::string& media_dir) {
     std::set<std::string> present;
     if (DIR* d = opendir(media_dir.c_str())) {
         while (dirent* e = readdir(d)) present.insert(e->d_name);
         closedir(d);
     }
+    for (int i = 0; i < 256; i++) {
+        char sub[4];
+        snprintf(sub, sizeof sub, "%02x", i);
+        if (DIR* d = opendir((media_dir + "/" + sub).c_str())) {
+            while (dirent* e = readdir(d)) present.insert(e->d_name);
+            closedir(d);
+        }
+    }
+    return present;
+}
+
+std::vector<std::string> missing_files(const std::vector<std::string>& names, const std::string& media_dir) {
+    std::set<std::string> present = present_media(media_dir);
     std::vector<std::string> out;
     for (auto& n : names)
         if (!present.count(n)) out.push_back(n);
@@ -127,11 +144,7 @@ std::vector<std::string> missing_in_notes(Collection& col, const std::string& sq
     while (s.step()) scan_field(s.text(0), names);
     // one directory listing instead of a stat per reference: SD card stats are slow
     // on the 3DS and Malleus-sized decks reference thousands of images
-    std::set<std::string> present;
-    if (DIR* d = opendir(media_dir.c_str())) {
-        while (dirent* e = readdir(d)) present.insert(e->d_name);
-        closedir(d);
-    }
+    std::set<std::string> present = present_media(media_dir);
     std::vector<std::string> out;
     for (auto& n : names)
         if (!present.count(n)) out.push_back(n);
@@ -202,7 +215,8 @@ bool extract_media_zip(const std::string& z, const std::string& media_dir, int& 
         if (it == meta.end() || !it->is_string()) continue;
         std::string real = it->get<std::string>();
         if (real.find('/') != std::string::npos || real.find('\\') != std::string::npos || real == ".." ) continue;
-        std::string path = media_dir + "/" + real;
+        std::string path = media_write_path(media_dir, real);
+        mkdir((media_dir + "/" + media_subfolder(real)).c_str(), 0755);
         // write then rename, so a half-written file never looks downloaded
         std::string tmp = media_dir + "/.partial";
         FILE* f = fopen(tmp.c_str(), "wb");
