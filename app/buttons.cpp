@@ -8,6 +8,7 @@ const std::vector<AssignableButton>& assignable_buttons() {
     static const std::vector<AssignableButton> b = {
         {"L", "L", K_L},     {"R", "R", K_R},         {"ZL", "ZL", K_ZL},
         {"ZR", "ZR", K_ZR},  {"LEFT", "◀", K_LEFT},  {"RIGHT", "▶", K_RIGHT},
+        {"UP", "▲", K_UP},   {"DOWN", "▼", K_DOWN},
         // the ring: hold the ring button and push the circle pad (no key of their own)
         {"RING_U", "Ring ↑", 0},  {"RING_UR", "Ring ↗", 0}, {"RING_R", "Ring →", 0},  {"RING_DR", "Ring ↘", 0},
         {"RING_D", "Ring ↓", 0},  {"RING_DL", "Ring ↙", 0}, {"RING_L", "Ring ←", 0},  {"RING_UL", "Ring ↖", 0},
@@ -26,7 +27,8 @@ static const char* FLAG_NAMES[] = {"red", "orange", "green", "blue", "pink", "tu
 
 const std::vector<std::string>& button_actions() {
     static const std::vector<std::string> list = [] {
-        std::vector<std::string> v = {"none",   "page_up",      "page_down", "extra",        "zoom",
+        std::vector<std::string> v = {"none", "again", "hard", "good", "easy", "scroll_up", "scroll_down",
+                                      "page_up",      "page_down", "extra",        "zoom",
                                       "undo",   "menu",         "scratchpad", "bury",        "bury_note",
                                       "suspend", "suspend_note", "mark"};
         for (int i = 1; i <= 7; i++) v.push_back("flag:" + std::to_string(i));
@@ -56,6 +58,8 @@ std::string action_short_label(const std::string& a) {
         else if (k.rfind("Key", 0) == 0 || k.rfind("Digit", 0) == 0) k = k.substr(k[0] == 'K' ? 3 : 5);
         return prefix + k;
     }
+    if (a == "again" || a == "hard" || a == "good" || a == "easy") return a;
+    if (a == "scroll_up" || a == "scroll_down") return "scroll";
     if (a == "page_up") return "page up";
     if (a == "page_down") return "page down";
     if (a == "extra") return "extra";
@@ -70,6 +74,12 @@ std::string action_short_label(const std::string& a) {
 
 std::string action_label(const std::string& a) {
     if (a == "none") return "Nothing";
+    if (a == "again") return "Again (shows the answer first)";
+    if (a == "hard") return "Hard (shows the answer first)";
+    if (a == "good") return "Good (shows the answer first)";
+    if (a == "easy") return "Easy (shows the answer first)";
+    if (a == "scroll_up") return "Scroll up (hold)";
+    if (a == "scroll_down") return "Scroll down (hold)";
     if (a == "page_up") return "Page up";
     if (a == "page_down") return "Page down";
     if (a == "extra") return "Show/hide extra sections";
@@ -93,10 +103,30 @@ std::string action_label(const std::string& a) {
 const ButtonMap& default_buttons() {
     static const ButtonMap m = {{"L", "page_up"},       {"R", "page_down"},          {"ZL", "key:KeyN"},
                                 {"ZR", "extra"},        {"LEFT", "key:ArrowLeft"}, {"RIGHT", "key:ArrowRight"},
+                                {"UP", "scroll_up"},    {"DOWN", "scroll_down"},
                                 {"RING_U", "suspend"},  {"RING_UR", "mark"},       {"RING_R", "bury"},
                                 {"RING_DR", "flag:1"},  {"RING_D", "undo"},        {"RING_DL", "scratchpad"},
                                 {"RING_L", "extra"},    {"RING_UL", "zoom"}};
     return m;
+}
+
+// Standard is the defaults: both hands, or the right hand alone with ZR and the
+// C-stick for the ring. Left hand: the D-pad rates (▶ Good, ▼ Again, ▲ Easy,
+// ◀ Hard), ZL opens the ring and the circle pad scrolls and picks from it.
+const std::vector<Preset>& button_presets() {
+    static const std::vector<Preset> p = [] {
+        std::vector<Preset> v;
+        v.push_back({"standard", "Standard", "ZR", default_buttons()});
+        ButtonMap left = default_buttons();
+        left["UP"] = "easy";
+        left["DOWN"] = "again";
+        left["LEFT"] = "hard";
+        left["RIGHT"] = "good";
+        left["L"] = "extra";  // ZR's job, which the left hand can't reach
+        v.push_back({"left", "Left hand", "ZL", left});
+        return v;
+    }();
+    return p;
 }
 
 }  // namespace anki

@@ -249,8 +249,10 @@ private:
         }
         scroll_ = scroll;
         scroll_x_ = scroll_x;
-        stick_x_ = cp.dx;
-        stick_y_ = cp.dy;
+        // the ring follows whichever stick is pushed further (C-stick: one-handed on the right)
+        bool c_further = cs.dx * cs.dx + cs.dy * cs.dy > cp.dx * cp.dx + cp.dy * cp.dy;
+        stick_x_ = c_further ? cs.dx : cp.dx;
+        stick_y_ = c_further ? cs.dy : cp.dy;
         LightLock_Unlock(&lock_);
     }
     LightLock lock_;

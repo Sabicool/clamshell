@@ -1665,11 +1665,18 @@ int App::max_scroll() const { return std::max(0, view_->content_height() - 240);
 std::vector<Button> App::review_buttons() {
     const Theme& t = theme(settings_.night);
     if (!answer_shown_) return {{{10, 160, 300, 60}, "Show answer", "", "A"}};
+    // the face button, and any D-pad or shoulder button given the same rating
+    auto keys = [&](const char* face, const char* rating) {
+        std::string k = face;
+        for (auto& ab : assignable_buttons())
+            if (ab.key && action_for(ab.id) == rating && ab.key != ring_key()) k += std::string(" ") + ab.label;
+        return k;
+    };
     std::vector<Button> b = {
-        {{4, 160, 75, 70}, "Again", labels_.size() > 0 ? labels_[0] : "", "B", t.again},
-        {{83, 160, 75, 70}, "Hard", labels_.size() > 1 ? labels_[1] : "", "Y", t.hard},
-        {{162, 160, 75, 70}, "Good", labels_.size() > 2 ? labels_[2] : "", "A", t.good},
-        {{241, 160, 75, 70}, "Easy", labels_.size() > 3 ? labels_[3] : "", "X", t.easy},
+        {{4, 160, 75, 70}, "Again", labels_.size() > 0 ? labels_[0] : "", keys("B", "again"), t.again},
+        {{83, 160, 75, 70}, "Hard", labels_.size() > 1 ? labels_[1] : "", keys("Y", "hard"), t.hard},
+        {{162, 160, 75, 70}, "Good", labels_.size() > 2 ? labels_[2] : "", keys("A", "good"), t.good},
+        {{241, 160, 75, 70}, "Easy", labels_.size() > 3 ? labels_[3] : "", keys("X", "easy"), t.easy},
     };
     return b;
 }
@@ -1815,7 +1822,11 @@ std::string App::action_for(const std::string& button) const {
 
 void App::run_action(const std::string& a) {
     using Op = CardAction;
-    if (a == "page_up" || a == "page_down") {
+    if (a == "again" || a == "hard" || a == "good" || a == "easy") {
+        // like A: the first press shows the answer, the next one rates
+        if (!answer_shown_) show_answer();
+        else answer(a == "again" ? Rating::Again : a == "hard" ? Rating::Hard : a == "good" ? Rating::Good : Rating::Easy);
+    } else if (a == "page_up" || a == "page_down") {
         scroll_ = std::clamp(scroll_ + (a == "page_up" ? -200 : 200), 0, max_scroll());
         dirty = true;
     } else if (a == "extra") {
@@ -1876,9 +1887,15 @@ std::string App::button_hints() const {
     std::string out;
     std::string l = action_for("LEFT"), r = action_for("RIGHT");
     auto add = [&](const std::string& s) { out += (out.empty() ? "" : "  ·  ") + s; };
+    auto quiet = [](const std::string& a) {  // shown on the rating buttons, or obvious
+        return a == "none" || a == "again" || a == "hard" || a == "good" || a == "easy" || a == "scroll_up" ||
+               a == "scroll_down";
+    };
+    if (quiet(l)) l = "none";
+    if (quiet(r)) r = "none";
     for (const char* b : {"L", "R", "ZL", "ZR"}) {
         std::string a = action_for(b);
-        if (a == "none") continue;
+        if (quiet(a)) continue;
         if (std::string(b) == "L" && a == "page_up" && action_for("R") == "page_down") {
             add("L/R page");
             continue;
@@ -1897,6 +1914,39 @@ std::string App::button_hints() const {
     return out;
 }
 
+// Which layout the shared set matches, or -1 for a custom one.
+int App::current_preset() const {
+    const auto& p = button_presets();
+    for (int i = 0; i < (int)p.size(); i++) {
+        if (settings_.ring_button != p[i].ring_button) continue;
+        bool same = true;
+        for (auto& b : assignable_buttons()) {
+            auto it = settings_.buttons.find(b.id);
+            const std::string& cur = it != settings_.buttons.end() ? it->second : default_buttons().at(b.id);
+            if (cur != p[i].buttons.at(b.id)) same = false;
+        }
+        if (same) return i;
+    }
+    return -1;
+}
+
+// Sets the ring button and the shared set. A note type's own set changes too
+// where it still had the shared value, so a copy made earlier doesn't keep ◀ ▶
+// sending arrow keys after choosing Left hand; its own choices stay.
+void App::apply_preset(const Preset& p) {
+    for (auto& b : assignable_buttons()) {
+        auto it = settings_.buttons.find(b.id);
+        std::string old = it != settings_.buttons.end() ? it->second : default_buttons().at(b.id);
+        const std::string& now = p.buttons.at(b.id);
+        for (auto& nt : settings_.nt_buttons) {
+            auto o = nt.second.find(b.id);
+            if (o != nt.second.end() && o->second == old) o->second = now;
+        }
+        settings_.buttons[b.id] = now;
+    }
+    settings_.ring_button = p.ring_button;
+}
+
 void App::open_buttons(int64_t mid, Mode ret) {
     btn_mid_ = mid;
     btn_return_ = ret;
@@ -1911,8 +1961,8 @@ void App::on_buttons(const Input& in) {
     const auto& btns = assignable_buttons();
     std::string key = std::to_string(btn_mid_);
     bool own = btn_mid_ && settings_.nt_buttons.count(key);
-    // rows: [which button opens the ring (shared set only)], the buttons and ring slots, [back to the shared set]
-    int first = btn_mid_ ? 0 : 1;
+    // rows: [layout, which button opens the ring (shared set only)], the buttons and ring slots, [back to the shared set]
+    int first = btn_mid_ ? 0 : 2;
     int rows = first + (int)btns.size() + (btn_mid_ ? 1 : 0);
     if (in.down & K_DOWN) btn_sel_ = (btn_sel_ + 1) % rows;
     if (in.down & K_UP) btn_sel_ = (btn_sel_ + rows - 1) % rows;
@@ -1925,6 +1975,16 @@ void App::on_buttons(const Input& in) {
     }
     int delta = (in.down & K_RIGHT) ? 1 : (in.down & K_LEFT) ? -1 : (in.down & K_R) ? 10 : (in.down & K_L) ? -10 : 0;
     if (!btn_mid_ && btn_sel_ == 0) {
+        if (!delta) return;
+        const auto& p = button_presets();
+        int n = (int)p.size(), cur = current_preset();
+        // from "Custom", ▶ goes to the first layout and ◀ to the last
+        int i = cur < 0 ? (delta > 0 ? 0 : n - 1) : ((cur + (delta > 0 ? 1 : -1)) % n + n) % n;
+        apply_preset(p[i]);
+        settings_.save(settings_path_);
+        return;
+    }
+    if (!btn_mid_ && btn_sel_ == 1) {
         if (!delta) return;
         const auto& c = ring_button_choices();
         int i = 0;
@@ -1978,7 +2038,7 @@ void App::draw_buttons() {
         auto it = settings_.buttons.find(id);
         return it != settings_.buttons.end() ? it->second : default_buttons().at(id);
     };
-    int first = btn_mid_ ? 0 : 1;
+    int first = btn_mid_ ? 0 : 2;
     int rows = first + (int)btns.size() + (btn_mid_ ? 1 : 0);
     const int visible = 7, row_h = 28;
     if (btn_sel_ < btn_scroll_) btn_scroll_ = btn_sel_;
@@ -1989,6 +2049,13 @@ void App::draw_buttons() {
         if (sel) top.fill_round_rect(14, y, 372, 26, 6, t.accent);
         uint32_t tc = sel ? t.accent_text : t.text;
         if (!btn_mid_ && r == 0) {
+            int p = current_preset();
+            text(top, fonts_, 26, (float)y + 5, "Layout", 15, tc, FACE_SANS_BOLD);
+            std::string v = std::string("‹ ") + (p < 0 ? "Custom" : button_presets()[p].label) + " ›";
+            text(top, fonts_, 374 - text_w(fonts_, v, 14), (float)y + 5, v, 14, tc);
+            continue;
+        }
+        if (!btn_mid_ && r == 1) {
             text(top, fonts_, 26, (float)y + 5, "Hold for the ring", 15, tc, FACE_SANS_BOLD);
             std::string v = "‹ " + (settings_.ring_button == "none" ? std::string("Off") : settings_.ring_button) + " ›";
             text(top, fonts_, 374 - text_w(fonts_, v, 14), (float)y + 5, v, 14, tc);
@@ -2011,10 +2078,15 @@ void App::draw_buttons() {
     }
     bottom.resize(320, 240, t.bg);
     std::string help =
-        !btn_mid_ ? "What these buttons do while reviewing. ◀ ▶ change, L/R jump 10. The ring: hold its button, push "
-                    "the circle pad towards an action and let go (a quick tap still does the button's own job). "
-                    "\"Card key\" sends that key to the card, for decks with their own shortcuts (Malleus: N reveals "
-                    "the next cloze). Each note type can have its own set: More > Buttons while reviewing."
+        !btn_mid_ && btn_sel_ == 0
+            ? "Standard: A B X Y rate, the ring is on ZR. One-handed on the right, hold ZR and use the C-stick for "
+              "the ring. Left hand: ▶ Good, ▼ Again, ▲ Easy, ◀ Hard (the first press shows the answer), the ring "
+              "is on ZL and L shows the extra sections. A B X Y always rate, and any button can be changed after."
+        : !btn_mid_
+            ? "What these buttons do while reviewing. ◀ ▶ change, L/R jump 10. The ring: hold its button, push "
+              "the circle pad or C-stick towards an action and let go (a quick tap still does the button's own "
+              "job). \"Card key\" sends that key to the card, for decks with their own shortcuts (Malleus: N "
+              "reveals the next cloze). Each note type can have its own set: More > Buttons while reviewing."
                   : own ? "These apply only to this note type. Changing one here doesn't affect other decks."
                         : "Change any button to give this note type its own set, starting from the set for all note "
                           "types.";
@@ -2090,7 +2162,7 @@ uint32_t App::ring_key() const {
 }
 
 // Hold the ring button: after a quarter of a second the ring of eight actions
-// appears on the bottom screen; push the circle pad towards one and let go of
+// appears on the bottom screen; push the circle pad or C-stick towards one and let go of
 // the button to do it (let go with the pad centred to cancel). A short tap
 // does the button's usual action.
 bool App::on_ring(const Input& in) {
@@ -2316,8 +2388,12 @@ void App::on_review(const Input& in) {
     if (on_ring(in)) return;
     // scrolling (not while the ring is open: the circle pad is choosing)
     int step = 0;
-    if (in.held & K_DOWN) step += 6;
-    if (in.held & K_UP) step -= 6;
+    for (auto& b : assignable_buttons())
+        if (b.key && (in.held & b.key) && b.key != ring_key()) {
+            std::string a = action_for(b.id);
+            if (a == "scroll_down") step += 6;
+            else if (a == "scroll_up") step -= 6;
+        }
     if (!ring_open_) step += in.scroll;
     if (step) {
         int ns = std::clamp(scroll_ + step, 0, max_scroll());
@@ -2464,11 +2540,18 @@ void App::draw_review() {
     if (max_scroll() > 0 && scroll_ < max_scroll())
         text(bottom, fonts_, 12, 90, "More below ↓", 13, t.accent, FACE_SANS_BOLD);
     // only for cards that have such sections (Malleus extra resources, hints...)
-    if (answer_shown_ && has_extra_)
+    if (answer_shown_ && has_extra_) {
+        // the first button that does it (a tap of the ring button counts), else none
+        std::string key;
+        for (auto& ab : assignable_buttons())
+            if (ab.key && action_for(ab.id) == "extra") {
+                key = ab.label;
+                break;
+            }
         button(bottom, fonts_,
-               {{10, 112, 300, 34}, reveal_now_ ? "Hide extra sections" : "Show extra sections", "", "ZR",
-                t.hard},
+               {{10, 112, 300, 34}, reveal_now_ ? "Hide extra sections" : "Show extra sections", "", key, t.hard},
                settings_.night);
+    }
     for (auto& b : review_buttons()) button(bottom, fonts_, b, settings_.night);
 }
 
@@ -2652,7 +2735,17 @@ void App::draw_message() {
         paragraph(top, fonts_, 24, 60, 352, body, 12, t.text);
     }
     bottom.resize(320, 240, t.bg);
-    button(bottom, fonts_, {{20, 90, 280, 50}, "OK", "", "A"}, settings_.night);
+    if (message_title_.compare(0, 6, "About ") == 0) {
+        // the app's icon and name above OK
+        std::string fonts = pf_.fonts_dir();
+        if (auto img = load_media_image(fonts.substr(0, fonts.rfind('/')) + "/logo", "icon72.png"))
+            bottom.draw_image(*img, 24, 12, 72, 72);
+        text(bottom, fonts_, 112, 22, APP_NAME, 24, t.text, FACE_SANS_BOLD);
+        text(bottom, fonts_, 113, 56, "Version " ANKI3DS_VERSION_LABEL, 13, t.dim);
+        button(bottom, fonts_, {{20, 98, 280, 46}, "OK", "", "A"}, settings_.night);
+    } else {
+        button(bottom, fonts_, {{20, 90, 280, 50}, "OK", "", "A"}, settings_.night);
+    }
     if (ff != std::string::npos)
         paragraph(bottom, fonts_, 24, 160, 272, message_body_.substr(ff + 1), 11, t.dim);
 }

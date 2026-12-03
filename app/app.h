@@ -36,7 +36,7 @@ struct Input {
     int tx = 0, ty = 0;
     int scroll = 0;    // circle pad / c-stick vertical, pixels per frame (+ = down)
     int scroll_x = 0;  // and horizontal (+ = right)
-    int stick_x = 0, stick_y = 0;  // the circle pad's position, -156..156 (+y = up), for the ring
+    int stick_x = 0, stick_y = 0;  // circle pad or C-stick, whichever is further out, -156..156 (+y = up), for the ring
 };
 
 class Platform {
@@ -258,6 +258,8 @@ private:
     std::string action_for(const std::string& button) const;
     void run_action(const std::string& action);
     std::string button_hints() const;
+    int current_preset() const;
+    void apply_preset(const Preset& p);
     int btn_sel_ = 0, btn_scroll_ = 0;
     // the ring (hold the ring button, push the circle pad, let go)
     bool ring_pending_ = false, ring_open_ = false;

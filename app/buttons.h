@@ -1,4 +1,4 @@
-// What the shoulder buttons and ◀ ▶ do while reviewing. Each can run an app
+// What the shoulder buttons and the D-pad do while reviewing. Each can run an app
 // action or send a keyboard key to the card's scripts, so decks with their own
 // shortcuts (Malleus: N for the next resource, AnKing: C for tags) can be used.
 // There's one set for all note types, and a note type can have its own.
@@ -31,5 +31,15 @@ extern const char* const RING_IDS[8];
 // Which button opens the ring when held: "ZR", "ZL", "L", "R" or "none".
 const std::vector<std::string>& ring_button_choices();
 const ButtonMap& default_buttons();
+
+// Ready-made layouts for Settings > Buttons. Choosing one sets the ring button
+// and the shared set; every button can still be changed after.
+struct Preset {
+    const char* id;
+    const char* label;
+    const char* ring_button;
+    ButtonMap buttons;
+};
+const std::vector<Preset>& button_presets();
 
 }  // namespace anki
