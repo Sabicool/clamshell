@@ -1327,8 +1327,9 @@ void CardView::render(const std::string& body_html, const std::string& css, int 
         emoji_to_images(render_mathjax_in_html(io_fallback(strip_scripts(body_html), opt.media_dir)), opt.emoji_dir);
     if (body.compare(0, 13, "<div id=\"qa\">") != 0) body = "<div id=\"qa\">" + body + "</div>";
     // "mobile" like AnkiDroid/AnkiMobile, so templates use their small-screen layout
-    // Night colours go in style attributes too: litehtml's selector cascade has given
-    // the wrong answer on the 3DS for the same stylesheet, while inline styles always apply.
+    // Night colours go in style attributes too. (What once looked like a wrong cascade
+    // on the 3DS was litehtml dropping !important declarations at random: see
+    // css_token_type in css_tokenizer.h.)
     static const char* NIGHT_INLINE =
         " style=\"background-color: #2b2b2b !important; background-image: none !important; color: #e8e8e8 !important\"";
     std::string doc_html = std::string("<html class=\"mobile") + (opt.night_mode ? " night-mode\"" : "\"") +

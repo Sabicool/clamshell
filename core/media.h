@@ -15,7 +15,8 @@ namespace anki {
 // that are not yet present in `media_dir`.
 std::vector<std::string> missing_media_for_deck(Collection& col, int64_t deck_id, const std::string& media_dir);
 
-// Which of `names` aren't in media_dir yet (one directory listing).
+// Which of `names` aren't in media_dir yet. Names found are remembered, so
+// asking again about the same files costs nothing.
 std::vector<std::string> missing_files(const std::vector<std::string>& names, const std::string& media_dir);
 
 // Same, for the notes of the given cards (e.g. today's study queue).

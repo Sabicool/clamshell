@@ -338,6 +338,8 @@ private:
     void sync_flow(bool automatic = false);
     bool startup_sync_due_ = false;
     bool startup_update_due_ = false;  // look for an update once the deck list is up
+    int64_t update_retry_ms_ = 0;      // a failed automatic check tries again then (0: not waiting)
+    int update_retries_ = 0;
     bool reveal_now_ = false;  // ZR: this card's extra sections forced open
     void sync_after_studying();
     void full_download_flow();

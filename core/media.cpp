@@ -6,6 +6,8 @@
 
 #include <cstdio>
 #include <cstring>
+#include <map>
+#include <mutex>
 #include <set>
 
 #include "nlohmann/json.hpp"
@@ -129,11 +131,44 @@ static std::set<std::string> present_media(const std::string& media_dir) {
     return present;
 }
 
+// Names already seen on the card, per media folder, so a deck opened again checks
+// only what's new. (A file deleted behind the app's back stays "present" until it
+// restarts; media sync only deletes files nothing refers to.)
+static std::mutex g_known_mutex;
+static std::map<std::string, std::set<std::string>> g_known_present;
+
 std::vector<std::string> missing_files(const std::vector<std::string>& names, const std::string& media_dir) {
-    std::set<std::string> present = present_media(media_dir);
-    std::vector<std::string> out;
+    std::set<std::string> known;
+    {
+        std::lock_guard<std::mutex> l(g_known_mutex);
+        known = g_known_present[media_dir];
+    }
+    std::vector<std::string> unknown;
     for (auto& n : names)
-        if (!present.count(n)) out.push_back(n);
+        if (!known.count(n)) unknown.push_back(n);
+    std::vector<std::string> out, found;
+    if (unknown.size() > 1500) {
+        // most of a deck: listing all 256 subfolders (about 20 s on a 3DS for 30,000
+        // files) beats looking for each name
+        std::set<std::string> present = present_media(media_dir);
+        for (auto& n : unknown) (present.count(n) ? found : out).push_back(n);
+    } else {
+        // A few hundred names (today's cards): look for each in its subfolder, a
+        // folder of a hundred or so entries. The flat folder older versions used is
+        // listed once, and is small once tools/shard_media.py has emptied it.
+        std::set<std::string> flat;
+        if (DIR* d = opendir(media_dir.c_str())) {
+            while (dirent* e = readdir(d)) flat.insert(e->d_name);
+            closedir(d);
+        }
+        struct stat st;
+        for (auto& n : unknown) {
+            bool here = flat.count(n) || stat(media_write_path(media_dir, n).c_str(), &st) == 0;
+            (here ? found : out).push_back(n);
+        }
+    }
+    std::lock_guard<std::mutex> l(g_known_mutex);
+    g_known_present[media_dir].insert(found.begin(), found.end());
     return out;
 }
 

@@ -11,7 +11,11 @@ namespace litehtml
 // :;,()[]{} token or delim token: type == this char
 // EOF token: type == EOF (-1)
 // type may be 0 to indicate an error, see at()
-enum css_token_type
+// Clamshell: ": int" because css_token keeps it in a union with int ch. The 3DS
+// compiler (arm-none-eabi) makes enums as small as their values allow (1 byte
+// here), so setting `type` left 3 bytes of ch as whatever was in memory, and
+// checks such as ch == '!' (!important) or ch == ':' failed at random.
+enum css_token_type : int
 {
 	WHITESPACE = ' ',
 

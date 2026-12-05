@@ -31,7 +31,7 @@ AccessControlInfo:
   SystemMode                    : 64MB
   SystemModeExt                 : 124MB
   IdealProcessor                : 0
-  AffinityMask                  : 1
+  AffinityMask                  : 3  # cores 0 and 1: the workers use core 1 (APT_SetAppCpuTimeLimit)
   Priority                      : 16
   MaxCpu                        : 0x9E  # lets APT_SetAppCpuTimeLimit give core 1 to the workers
   HandleTableSize               : 0x200

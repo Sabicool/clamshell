@@ -312,6 +312,10 @@ bool App::frame(const Input& in) {
         startup_sync_due_ = false;
         sync_flow(true);
     }
+    if (update_retry_ms_ && mode_ == Mode::Decks && pf_.local_clock_ms() >= update_retry_ms_) {
+        update_retry_ms_ = 0;
+        startup_update_due_ = true;
+    }
     if (startup_update_due_ && !startup_sync_due_ && mode_ == Mode::Decks) {
         startup_update_due_ = false;
         update_flow(true);
@@ -468,7 +472,11 @@ void App::update_flow(bool automatic) {
     pf_.net_down();
     if (automatic) {
         if (!ok) {
-            note("update check failed: " + err);  // quietly: it tries again next time the app opens
+            // quietly. Just after starting, the network may not be ready (a 3DS has
+            // failed to connect a second after a sync): try again a minute later,
+            // while the deck list is up, and otherwise next time the app opens.
+            note("update check failed: " + err);
+            if (++update_retries_ <= 3) update_retry_ms_ = pf_.local_clock_ms() + 60000;
             return;
         }
         settings_.update_checked_day = today;
@@ -1210,8 +1218,8 @@ void App::start_optimise(int64_t deck_id, const std::string& name, bool whole_de
         std::set<std::string> seen;
         for (auto& n : names)
             if (is_image_name(n) && seen.insert(n).second) images.push_back(n);
-        // Images not on the SD card are left out with one listing of the folder:
-        // looking for each would take seconds apiece on a 3DS.
+        // Images not on the SD card are left out (missing_files: quick for a few
+        // hundred names, one listing of every subfolder for more).
         if (!images.empty()) {
             auto missing = missing_files(images, dir);
             std::set<std::string> gone(missing.begin(), missing.end());

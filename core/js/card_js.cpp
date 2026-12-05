@@ -199,7 +199,17 @@ globalThis.__dispatchKey = function(code, key, keyCode, altKey){ const target = 
   for (const type of ['keydown', 'keyup']) { const e = new KeyboardEvent(type, { key, code, keyCode, which: keyCode, altKey: !!altKey, bubbles: true }); e.target = target; target.dispatchEvent(e); } };
 globalThis.__beforeScripts = function(){ g.onUpdateHook = []; g.onShownHook = []; };
 globalThis.__afterScripts = function(first){ if (first) for (const t of ['DOMContentLoaded', 'load']) { const e = new Event(t, { bubbles: false }); e.target = document; document._fire(e); win._fire(e); }
-  for (const f of g.onUpdateHook.concat(g.onShownHook)) { try { f(); } catch (e) { console.error(String(e)); } } };
+  for (const f of g.onUpdateHook.concat(g.onShownHook)) { try { f(); } catch (e) { console.error(String(e)); } }
+  // Malleus: N opens the next extra resource but goes from the last back to the
+  // first, so with several the open one never closes. Close after the last instead.
+  const next = g.toggleNextButton;
+  if (typeof next === 'function' && !next.__closes && typeof g.toggleHintBtn === 'function' && typeof g.getHintButtonOrder === 'function') {
+    const wrapped = function(){ try { const order = g.getHintButtonOrder(), cur = g.currentHintContainerId;
+        if (cur != null && order.length > 1 && order.indexOf(cur) === order.length - 1) return g.toggleHintBtn(cur);
+      } catch (e) {} return next.apply(this, arguments); };
+    wrapped.__closes = true;
+    g.toggleNextButton = wrapped;
+  } };
 })();
 )JS";
 

@@ -132,6 +132,9 @@ def main():
             if os.environ.get("EMU_SCRIPT"):
                 script = open(os.environ["EMU_SCRIPT"]).read().replace("{ENDPOINT}", ENDPOINT)
             open(os.path.join(sd, "selftest.txt"), "w").write(script)
+            # EMU_SETTINGS: settings.json to start from (JSON, e.g. '{"night": true}')
+            if os.environ.get("EMU_SETTINGS"):
+                open(os.path.join(sd, "settings.json"), "w").write(os.environ["EMU_SETTINGS"])
             # the emulator can't look names up: give the update check GitHub's addresses
             hosts = []
             for h in ("api.github.com", "github.com", "release-assets.githubusercontent.com",
