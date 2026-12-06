@@ -17,6 +17,8 @@ BUILD := build
 TARGET := clamshell
 APP_TITLE := Clamshell
 VERSION := $(shell grep 'define ANKI3DS_VERSION ' ../core/version.h | cut -d'"' -f2)
+# the numbers alone ("1.0.0" for "1.0.0-rc1"): a title version has no room for more
+NUMVER := $(firstword $(subst -, ,$(VERSION)))
 APP_DESC := Anki-compatible flashcards
 APP_AUTHOR := Sabiqul
 
@@ -98,8 +100,8 @@ cia-pack:
 	@makerom -f cia -o clamshell.cia -target t -exefslogo -rsf cia.rsf -elf clamshell-anki.elf \
 		-icon build-anki/icon.icn -banner build-anki/banner.bnr \
 		-DAPP_ROMFS=romfs -DAPP_UNIQUE_ID=$(APP_UNIQUE_ID) \
-		-major $(word 1,$(subst ., ,$(VERSION))) -minor $(word 2,$(subst ., ,$(VERSION))) -micro $(word 3,$(subst ., ,$(VERSION)))
-	@python3 ../tools/cia_version.py clamshell.cia $(VERSION) >/dev/null  # makerom 0.19.0 drops -minor/-micro
+		-major $(word 1,$(subst ., ,$(NUMVER))) -minor $(word 2,$(subst ., ,$(NUMVER))) -micro $(word 3,$(subst ., ,$(NUMVER)))
+	@python3 ../tools/cia_version.py clamshell.cia $(NUMVER) >/dev/null  # makerom 0.19.0 drops -minor/-micro
 	@echo built clamshell.cia
 
 $(BUILD)/source/%.cpp.o: source/%.cpp

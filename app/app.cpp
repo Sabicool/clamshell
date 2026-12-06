@@ -49,6 +49,9 @@ void Settings::load(const std::string& path) {
     ring_button = j.value("ring_button", ring_button);
     animations = j.value("animations", animations);
     sounds = j.value("sounds", sounds);
+    theme = j.value("theme", theme);
+    if (theme == "christmas-2026") theme = "christmas";  // a 0.9.0 test build's name
+    southern = j.value("southern", southern);
     check_updates = j.value("check_updates", check_updates);
     update_checked_day = j.value("update_checked_day", update_checked_day);
     if (j.contains("buttons") && j["buttons"].is_object())
@@ -67,7 +70,7 @@ void Settings::save(const std::string& path) const {
               {"reveal_hidden", reveal_hidden}, {"tz_auto", tz_auto}, {"run_scripts", run_scripts},
               {"scratchpad", scratchpad}, {"auto_sync", auto_sync}, {"ring_button", ring_button},
               {"check_updates", check_updates}, {"update_checked_day", update_checked_day},
-              {"animations", animations}, {"sounds", sounds}};
+              {"animations", animations}, {"sounds", sounds}, {"theme", theme}, {"southern", southern}};
     if (minutes_west) j["minutes_west"] = *minutes_west;
     j["buttons"] = buttons;
     j["note_type_buttons"] = nt_buttons;
@@ -418,6 +421,10 @@ bool App::frame(const Input& in) {
     }
     if (dirty) draw();
     else if (trans_old_top_) compose_transition();
+    else if (fx_base_ && fx_mode() && fx_.step(pf_.local_clock_ms())) {
+        fx_.draw(top, *fx_base_, theme(settings_.night).bg);
+        draws++;
+    }
     return true;
 }
 
@@ -508,6 +515,7 @@ void App::compose_transition() {
     if (k >= 1 || k < 0) {
         top = *trans_new_top_;
         bottom = *trans_new_bottom_;
+        fx_.forget_patches();  // the new screen as drawn, without particles
         end_transition();
         // how smooth it was on this console (TRANS_MS at 60 fps would be ~14 frames)
         note("transition: " + std::to_string(trans_frames_) + " frames");
@@ -573,6 +581,7 @@ void App::show_message(const std::string& title, const std::string& body, Mode r
 // slides back and forth (it isn't known how much is left), or -2 for no bar.
 void App::progress(const std::string& title, const std::string& detail, float frac) {
     end_transition();
+    fx_base_.reset();  // this screen has no particles
     ui::begin_buttons();  // none on this screen to press
     const Theme& t = theme(settings_.night);
     top.resize(400, 240, t.bg);
@@ -1091,6 +1100,8 @@ void App::draw_header(Canvas& c, const std::string& title, const std::string& ri
     c.fill_rect(0, 0, c.width(), 24, t.panel);
     c.fill_rect(0, 24, c.width(), 1, t.border);
     text(c, fonts_, 18, 3, title, 15, t.text, FACE_SANS_BOLD);
+    if (season_)
+        draw_icon(c, season_->icon, 18 + (int)text_w(fonts_, title, 15, FACE_SANS_BOLD) + 12, 12, settings_.night);
     if (!right.empty()) text(c, fonts_, c.width() - 18 - text_w(fonts_, right, 13), 5, right, 13, t.dim);
 }
 
@@ -2970,6 +2981,7 @@ void App::draw_review() {
     else
         text(bottom, fonts_, 12, 50, fit(fonts_, button_hints(), 12, 296), 12, t.dim);
     text(bottom, fonts_, 12, 68, can_undo_ ? "START: decks   SELECT: undo" : "START: back to decks", 12, t.dim);
+    if (season_) draw_icon(bottom, season_->icon, 298, 76, settings_.night, 90);  // the theme, faintly
     if (max_scroll() > 0 && scroll_ < max_scroll())
         text(bottom, fonts_, 12, 90, "More below ↓", 13, t.accent, FACE_SANS_BOLD);
     // only for cards that have such sections (Malleus extra resources, hints...)
@@ -2992,8 +3004,10 @@ void App::draw_review() {
 // tumble (drawn narrower as they turn edge-on) and fall, gone by CONFETTI_MS.
 static const int CONFETTI_MS = 1800;
 
-static void draw_confetti(Canvas& c, const Theme& t, float ms) {
-    const uint32_t cols[] = {t.again, t.learn_c, t.good, t.easy, t.new_c, rgba(0xf2, 0xc1, 0x2e), rgba(0xe8, 0x6a, 0xd0)};
+static void draw_confetti(Canvas& c, const Theme& t, float ms, const SeasonTheme* season) {
+    uint32_t cols[] = {t.again, t.learn_c, t.good, t.easy, t.new_c, rgba(0xf2, 0xc1, 0x2e), rgba(0xe8, 0x6a, 0xd0)};
+    if (season)  // the theme's colours, and the accent
+        for (int i = 0; i < 7; i++) cols[i] = i < 4 ? season->colours[i] : i == 4 ? t.accent : season->colours[i - 5];
     float s = ms / 1000.0f;
     float fade = std::clamp((CONFETTI_MS - ms) / 500.0f, 0.0f, 1.0f);
     uint32_t seed = 12345;
@@ -3032,7 +3046,7 @@ void App::draw_done() {
         float k = age / 320.0f;
         title_px = 24 * (0.6f + 0.4f * k + 0.18f * std::sin(k * 3.1415927f));
     }
-    if (party) draw_confetti(top, t, age);
+    if (party) draw_confetti(top, t, age, season_);
     text_centered(top, fonts_, {0, 70, 400, 34}, "Congratulations!", title_px, t.text, FACE_SANS_BOLD);
     if (party) animating_ = true;
     std::string msg = "You have finished this deck for now.";
@@ -3045,12 +3059,12 @@ void App::draw_done() {
 
 // ---------------------------------------------------------------- settings
 
-static const char* SETTING_NAMES[] = {"Text size",          "Night mode",        "Animations",        "Sounds",
+static const char* SETTING_NAMES[] = {"Text size",          "Night mode",        "Theme",             "Hemisphere",        "Animations",        "Sounds",
                                       "Time zone",
                                       "Download images automatically", "Sync automatically", "Run card scripts",
                                       "Buttons", "Sign in again", "Replace this 3DS copy with the server's",
                                       "Check for updates", "About"};
-static const int SETTING_COUNT = 13;
+static const int SETTING_COUNT = 15;
 static const int SETTING_VISIBLE = 11;
 
 void App::on_settings(const Input& in) {
@@ -3077,11 +3091,23 @@ void App::on_settings(const Input& in) {
             break;
         case 2:
             if (delta || activate) {
+                auto& list = season_themes();
+                int n = (int)list.size(), cur = 0;
+                for (int k = 0; k < n; k++)
+                    if (settings_.theme == list[k].id) cur = k;
+                settings_.theme = list[(cur + (delta ? delta : 1) + n) % n].id;
+            }
+            break;
+        case 3:
+            if (delta || activate) settings_.southern = !settings_.southern;
+            break;
+        case 4:
+            if (delta || activate) {
                 settings_.animations = !settings_.animations;
                 end_transition();
             }
             break;
-        case 3:
+        case 5:
             if (delta || activate) {
                 settings_.sounds = !settings_.sounds;
                 if (settings_.sounds && !sounds_ready_) sounds_ready_ = pf_.start_sounds();
@@ -3089,42 +3115,42 @@ void App::on_settings(const Input& in) {
                 else sfx_played_ = true;  // and no click for turning them off
             }
             break;
-        case 4:
+        case 6:
             if (delta) {
                 settings_.minutes_west = settings_.minutes_west.value_or(0) - delta * 30;
                 settings_.tz_auto = false;
             }
             if (activate) settings_.tz_auto = true;
             break;
-        case 5:
+        case 7:
             if (delta || activate) settings_.auto_media = !settings_.auto_media;
             break;
-        case 6:
+        case 8:
             if (delta) settings_.auto_sync = (settings_.auto_sync + delta + 4) % 4;
             break;
-        case 7:
+        case 9:
             if (delta || activate) settings_.run_scripts = !settings_.run_scripts;
             break;
-        case 8:
+        case 10:
             if (activate || delta) open_buttons(0, Mode::Settings);
             break;
-        case 9:
+        case 11:
             if (activate) {
                 mode_ = Mode::Setup;  // choose AnkiWeb or your own server; B comes back
                 dirty = true;
             }
             break;
-        case 10:
+        case 12:
             if (activate) {
                 if (settings_.hkey.empty()) show_message("Not signed in", "Sign in first.", Mode::Settings);
                 else confirm_download(true);
             }
             break;
-        case 11:
+        case 13:
             if (delta) settings_.check_updates = !settings_.check_updates;
             else if (activate) update_flow(false);
             break;
-        case 12:
+        case 14:
             if (activate)
                 show_message("About " APP_NAME,
                              std::string("Version " ANKI3DS_VERSION_LABEL ". ") +
@@ -3148,7 +3174,7 @@ void App::on_settings(const Input& in) {
                              Mode::Settings);
             break;
     }
-    if (delta || (activate && setting_sel_ <= 3)) settings_.save(settings_path_);
+    if (delta || (activate && setting_sel_ <= 5)) settings_.save(settings_path_);
 }
 
 void App::draw_settings() {
@@ -3170,21 +3196,30 @@ void App::draw_settings() {
         switch (i) {
             case 0: value = "‹ " + std::to_string((int)std::lround(settings_.text_zoom * 100)) + "% ›"; break;
             case 1: value = settings_.night ? "On" : "Off"; break;
-            case 2: value = settings_.animations ? "On" : "Off"; break;
-            case 3: value = !settings_.sounds ? "Off" : sounds_ready_ ? "On" : "On (no sound)"; break;
-            case 4:
+            case 2: {
+                std::string name = "Off";
+                for (auto& th : season_themes())
+                    if (settings_.theme == th.id) name = th.name;
+                if (settings_.theme == "seasonal" && season_) name += std::string(" (") + season_->name + ")";
+                value = "‹ " + name + " ›";
+                break;
+            }
+            case 3: value = std::string("‹ ") + (settings_.southern ? "Southern" : "Northern") + " ›"; break;
+            case 4: value = settings_.animations ? "On" : "Off"; break;
+            case 5: value = !settings_.sounds ? "Off" : sounds_ready_ ? "On" : "On (no sound)"; break;
+            case 6:
                 value = "‹ " + fmt_offset(settings_.minutes_west.value_or(0)) + (settings_.tz_auto ? " (auto)" : "") + " ›";
                 break;
-            case 5: value = settings_.auto_media ? "On" : "Off"; break;
-            case 6: {
+            case 7: value = settings_.auto_media ? "On" : "Off"; break;
+            case 8: {
                 static const char* names[] = {"Off", "When opened", "After studying", "Both"};
                 value = std::string("‹ ") + names[settings_.auto_sync & 3] + " ›";
                 break;
             }
-            case 7: value = settings_.run_scripts ? "On" : "Off"; break;
-            case 8: value = "›"; break;
-            case 9: value = settings_.hkey.empty() ? "Not signed in" : "Signed in"; break;
-            case 11: value = std::string("‹ ") + (settings_.check_updates ? "Daily" : "Off") + " ›"; break;
+            case 9: value = settings_.run_scripts ? "On" : "Off"; break;
+            case 10: value = "›"; break;
+            case 11: value = settings_.hkey.empty() ? "Not signed in" : "Signed in"; break;
+            case 13: value = std::string("‹ ") + (settings_.check_updates ? "Daily" : "Off") + " ›"; break;
             default: break;
         }
         if (!value.empty()) text(top, fonts_, 386 - text_w(fonts_, value, 14), (float)y + 2, value, 14, tc);
@@ -3195,42 +3230,52 @@ void App::draw_settings() {
         case 0: help = "Cards are styled for big screens. Shrink or enlarge card text with ◀ ▶."; break;
         case 1: help = "Dark background for cards and menus."; break;
         case 2:
+            help = "Off keeps the plain look. Seasonal follows the date: petals in spring, fireflies in summer, "
+                   "leaves in autumn and snow in winter, with Christmas, New Year and Halloween around their days. "
+                   "Or pick one to keep all year. Snow and the like only drift on the menus (never over cards) and "
+                   "stay still when Animations is off.";
+            break;
+        case 3:
+            help = "Which half of the world you're in, so that Seasonal brings snow in July in Australia and in "
+                   "January in Europe.";
+            break;
+        case 4:
             help = "Screens slide and fade into each other, buttons sink when pressed, the highlight glides "
                    "between rows, and confetti for a finished deck. Cards themselves are never animated, so "
                    "studying is just as quick either way.";
             break;
-        case 3:
+        case 5:
             help = sounds_ready_ || !settings_.sounds
                        ? "Soft clicks in the menus, a chime for each rating and for a finished deck. The 3DS's "
                          "volume slider sets how loud."
                        : "This 3DS can't play sounds yet: it needs its sound firmware copied to the SD card "
                          "(sdmc:/3ds/dspfirm.cdc). Run the DSP1 app once, then restart Clamshell.";
             break;
-        case 4:
+        case 6:
             help = "The 3DS clock has no time zone. 'Auto' uses the offset desktop Anki last recorded, so daylight "
                    "saving follows your other devices after a sync. Use ◀ ▶ to set it by hand, A to go back to auto. "
                    "The server refuses syncs if clocks disagree by more than 5 minutes.";
             break;
-        case 5: help = "When you open a deck, fetch any of its images that aren't on the SD card yet."; break;
-        case 6:
+        case 7: help = "When you open a deck, fetch any of its images that aren't on the SD card yet."; break;
+        case 8:
             help = "Sync when Clamshell opens, after you finish studying a deck, both, or only when you press X. "
                    "If it can't connect (for example away from home), it says so on the deck list and you can "
                    "keep studying.";
             break;
-        case 7:
+        case 9:
             help = "Runs the JavaScript in card templates (for example Malleus one-by-one clozes: press ▶ to reveal "
                    "the next line, ◀ to hide it). Turn off if a deck's cards misbehave.";
             break;
-        case 8:
+        case 10:
             help = "Choose what L, R, ZL, ZR and ◀ ▶ do while reviewing: page, extra sections, undo, flags, or a "
                    "keyboard key for decks with their own shortcuts. Press A to open.";
             break;
-        case 9: help = "Sign in again or switch between AnkiWeb and your own server. Now: " + settings_.endpoint; break;
-        case 10:
+        case 11: help = "Sign in again or switch between AnkiWeb and your own server. Now: " + settings_.endpoint; break;
+        case 12:
             help = "Downloads the whole collection from the sync server again. Reviews on this 3DS that haven't "
                    "been synced will be lost.";
             break;
-        case 11:
+        case 13:
             help = pf_.update_asset().empty()
                        ? "This copy can't update itself: get new versions from github.com/" CLAMSHELL_REPO "/releases."
                        : "Once a day, when Clamshell opens, look on GitHub for a newer version and offer to install it. "
@@ -3341,10 +3386,31 @@ void App::draw_rating_flash() {
     }
 }
 
+// Works out the theme to show (Settings → Theme, and for "seasonal" today's
+// date), and starts its particles when that changes.
+void App::apply_theme() {
+    time_t now = (time_t)(pf_.local_clock_ms() / 1000);
+    struct tm tmv;
+    gmtime_r(&now, &tmv);  // the clock is local time
+    std::string key = settings_.theme + (settings_.southern ? "/s/" : "/n/") + std::to_string(tmv.tm_year) + "-" +
+                      std::to_string(tmv.tm_yday) + (settings_.night ? "/night" : "/day") +
+                      (settings_.animations ? "/moving" : "");
+    if (key == season_key_) return;
+    season_key_ = key;
+    season_ = resolve_theme(settings_.theme, settings_.southern, tmv.tm_mon + 1, tmv.tm_mday);
+    ui::set_accent(season_ ? season_->accent_day : 0, season_ ? season_->accent_night : 0);
+    fx_.start(settings_.animations ? season_ : nullptr, settings_.night, 400, 240);
+    fx_base_.reset();
+}
+
+// particles drift on the menus' top screen, never over a card
+bool App::fx_mode() const { return mode_ != Mode::Review; }
+
 void App::draw() {
     dirty = false;
     draws++;
     animating_ = false;
+    apply_theme();
     // a new screen: keep the old one to fade from
     if (settings_.animations && drawn_any_ && drawn_mode_ != mode_ && has_transitions(drawn_mode_) &&
         has_transitions(mode_)) {
@@ -3402,6 +3468,15 @@ void App::draw() {
             button(bottom, fonts_, {{20, 125, 280, 40}, "Not now", "", "B", t.hard}, settings_.night);
             break;
         }
+    }
+    // the theme's particles: drawn over the new screen, or after the transition
+    if (fx_.active() && fx_mode()) {
+        if (!fx_base_) fx_base_ = std::make_unique<Canvas>(top);
+        else *fx_base_ = top;
+        fx_.forget_patches();
+        if (!trans_old_top_) fx_.draw(top, *fx_base_, theme(settings_.night).bg);
+    } else {
+        fx_base_.reset();
     }
     if (trans_old_top_) {
         if (!trans_new_top_) {

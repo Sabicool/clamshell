@@ -16,7 +16,16 @@ const Theme& theme(bool night) {
         rgba(0x4f, 0x8c, 0xf5), rgba(0xff, 0xff, 0xff), rgba(0x3a, 0x3d, 0x46),
         rgba(0x7c, 0xb7, 0xff), rgba(0xff, 0x6b, 0x81), rgba(0x8b, 0xd5, 0x6a),
         rgba(0xd9, 0x4c, 0x4c), rgba(0x6f, 0x74, 0x7f), rgba(0x37, 0xa8, 0x5b), rgba(0x4f, 0x8c, 0xf5)};
-    return night ? dark : day;
+    static Theme day_x = day, dark_x = dark;
+    return night ? dark_x : day_x;
+}
+
+void set_accent(uint32_t day_accent, uint32_t night_accent) {
+    // theme() hands out these copies: change them in place
+    Theme& d = const_cast<Theme&>(theme(false));
+    Theme& n = const_cast<Theme&>(theme(true));
+    d.accent = day_accent ? day_accent : rgba(0x2f, 0x6f, 0xe0);
+    n.accent = night_accent ? night_accent : rgba(0x4f, 0x8c, 0xf5);
 }
 
 void text(Canvas& c, FontLib& f, float x, float y, const std::string& s, float px, uint32_t col, FaceId face) {

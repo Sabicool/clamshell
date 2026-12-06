@@ -21,6 +21,8 @@ struct Release {
 
 // <0, 0, >0 as a is older than, the same as, or newer than b ("0.6.1", "v0.7.0")
 int compare_versions(const std::string& a, const std::string& b);
+// Before 1.0.0, or a release candidate ("1.0.0-rc1"): such versions also take GitHub pre-releases
+bool is_prerelease_version(const std::string& v);
 
 // The newest release that has `asset_name` and is newer than `current`, or
 // nothing if there isn't one. Pre-releases count while `current` is below 1.0.

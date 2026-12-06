@@ -14,6 +14,8 @@ struct Theme {
     uint32_t again, hard, good, easy;
 };
 const Theme& theme(bool night);
+// A theme's accent in place of the stock blue (app/season.h); 0, 0 for the stock one
+void set_accent(uint32_t day, uint32_t night);
 
 void text(Canvas& c, FontLib& f, float x, float y, const std::string& s, float px, uint32_t col,
           FaceId face = FACE_SANS);

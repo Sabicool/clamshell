@@ -24,6 +24,16 @@ std::vector<int> version_parts(const std::string& v) {
     return parts;
 }
 
+// A release candidate ("1.0.0-rc2") comes before its release ("1.0.0"), and
+// rc2 after rc1: the number after the suffix's letters, or 0 for a bare
+// suffix; no suffix ranks above every candidate.
+int pre_rank(const std::string& v) {
+    size_t dash = v.find('-');
+    if (dash == std::string::npos) return 1 << 30;
+    size_t d = v.find_first_of("0123456789", dash);
+    return d == std::string::npos ? 0 : atoi(v.c_str() + d);
+}
+
 void replace_all(std::string& s, const std::string& from, const std::string& to) {
     for (size_t p = s.find(from); p != std::string::npos; p = s.find(from, p + to.size())) s.replace(p, from.size(), to);
 }
@@ -35,14 +45,19 @@ int compare_versions(const std::string& a, const std::string& b) {
         int p = i < x.size() ? x[i] : 0, q = i < y.size() ? y[i] : 0;
         if (p != q) return p < q ? -1 : 1;
     }
-    return 0;
+    int ra = pre_rank(a), rb = pre_rank(b);
+    return ra == rb ? 0 : ra < rb ? -1 : 1;
+}
+
+bool is_prerelease_version(const std::string& v) {
+    return compare_versions(v, "1.0.0") < 0 || v.find('-') != std::string::npos;
 }
 
 std::optional<Release> pick_update(const std::string& releases_json, const std::string& current,
                                    const std::string& asset_name) {
     auto j = nlohmann::json::parse(releases_json, nullptr, false);
     if (!j.is_array()) return std::nullopt;
-    bool want_pre = compare_versions(current, "1.0.0") < 0;
+    bool want_pre = is_prerelease_version(current);  // testers of a candidate get the next one
     std::optional<Release> best;
     for (auto& r : j) {
         if (!r.is_object() || r.value("draft", false)) continue;

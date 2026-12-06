@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "buttons.h"
+#include "season.h"
 #include "sfx.h"
 #include "updater.h"
 #include "collection.h"
@@ -94,6 +95,8 @@ struct Settings {
     std::map<std::string, ButtonMap> nt_buttons;   // note type id -> its own set
     bool animations = true;       // screen transitions, pressed buttons, the gliding highlight, confetti
     bool sounds = true;           // clicks and chimes (app/sfx.h)
+    std::string theme = "off";    // app/season.h: "off", "seasonal" or one theme's id
+    bool southern = false;        // for "seasonal": seasons of the southern hemisphere
     bool check_updates = true;    // look for a newer Clamshell once a day
     int64_t update_checked_day = 0;  // the day (local) it last looked
     void load(const std::string& path);
@@ -332,6 +335,14 @@ private:
     bool sfx_played_ = false;  // this frame, so the menus' click doesn't follow a chime
     void sfx(Sfx s);
     bool animating_ = false;  // draw again next frame
+    // Settings → Theme (app/season.h): the one showing, its particles and the
+    // top screen as drawn without them
+    const SeasonTheme* season_ = nullptr;
+    std::string season_key_;  // what season_ was worked out from
+    Particles fx_;
+    std::unique_ptr<Canvas> fx_base_;
+    void apply_theme();
+    bool fx_mode() const;
     // the highlight in a list glides to the chosen row
     struct Glide {
         float y = -1e9f;

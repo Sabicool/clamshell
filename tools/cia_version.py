@@ -14,7 +14,7 @@ import sys
 
 def main():
     path, version = sys.argv[1], sys.argv[2]
-    major, minor, micro = (int(x) for x in version.split("."))
+    major, minor, micro = (int(x) for x in version.split("-")[0].split("."))  # "1.0.0-rc1" -> 1.0.0
     value = ((major << 10) & 0xFC00) | ((minor << 4) & 0x3F0) | (micro & 0xF)
     sig_len = {0x10003: 0x23C, 0x10004: 0x13C, 0x10005: 0x7C}  # signature + padding, after the 4-byte type
     with open(path, "r+b") as f:
