@@ -236,6 +236,7 @@ table.mjx-mat { display: inline-table; vertical-align: middle; border-collapse: 
 .mjx-r { text-align: right; }
 .mjx-mat td.mjx-fence { vertical-align: middle; font-weight: 300; line-height: 1; padding: 0 1px; }
 a { color: #1a5fb4; text-decoration: none; }
+button { font: inherit; font-size: 0.85em; color: #202020; background-color: #e4e4e4; border: none; border-radius: 4px; padding: 2px 6px; }
 #image-occlusion-container { position: relative; display: inline-block; }
 #image-occlusion-container img { display: block; max-width: 100%; }
 #image-occlusion-canvas { display: none; }
@@ -251,8 +252,14 @@ const char* REVEAL_CSS = R"CSS(
 )CSS";
 
 // Applied after the note type's CSS: controls that only work with JavaScript.
+// Buttons that open a note's extra sections stay (the "Therapeutic Guidelines"
+// and "Source" boxes on Malleus cards, say): they show which sections have
+// something in them, as on the desktop, and the bottom screen's "Show extra
+// sections" opens them.
 const char* COMPAT_CSS = R"CSS(
-button, input, select, textarea { display: none !important; }
+button:not(.ExtraResourceButton), input, select, textarea { display: none !important; }
+button { cursor: default; }
+.ExtraResourceButtonTitle { width: auto !important; }
 )CSS";
 
 const char* NIGHT_CSS = R"CSS(

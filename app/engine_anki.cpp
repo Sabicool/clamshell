@@ -12,6 +12,7 @@
 extern "C" {
 char* clamshell_call(const char* method, const char* args);
 void clamshell_free(char* s);
+char* clamshell_progress(void);
 }
 
 namespace anki {
@@ -245,6 +246,21 @@ public:
         bool ok = !failed(call("full_download", {{"endpoint", endpoint}, {"hkey", hkey}, {"path", path}}), err);
         open_ = ok || open_;
         return ok;
+    }
+
+    NetProgress net_progress() override {
+        NetProgress p;
+        char* out = clamshell_progress();
+        json j = json::parse(out ? out : "{}", nullptr, false);
+        clamshell_free(out);
+        if (!j.is_object()) return p;
+        p.kind = j.value("kind", "");
+        p.stage = j.value("stage", "");
+        p.sent = j.value("sent", (size_t)0);
+        p.received = j.value("received", (size_t)0);
+        p.done = j.value("done", (size_t)0);
+        p.total = j.value("total", (size_t)0);
+        return p;
     }
 
 private:

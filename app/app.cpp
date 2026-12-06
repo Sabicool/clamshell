@@ -569,7 +569,9 @@ void App::show_message(const std::string& title, const std::string& body, Mode r
     dirty = true;
 }
 
-void App::progress(const std::string& title, const std::string& detail) {
+// The "please wait" screens. frac: how far along (0..1), -1 for a bar that
+// slides back and forth (it isn't known how much is left), or -2 for no bar.
+void App::progress(const std::string& title, const std::string& detail, float frac) {
     end_transition();
     ui::begin_buttons();  // none on this screen to press
     const Theme& t = theme(settings_.night);
@@ -583,8 +585,57 @@ void App::progress(const std::string& title, const std::string& detail) {
         y += 20;
     }
     text_centered(bottom, fonts_, {0, 100, 320, 30}, "Please wait…", 16, t.dim);
+    if (frac >= -1) {
+        const int bx = 70, by = std::max(170, (int)y + 14), bw = 260, bh = 12;
+        top.fill_round_rect(bx, by + 1, bw, bh, 6, rgba(0, 0, 0, settings_.night ? 60 : 25));
+        top.fill_round_rect(bx, by, bw, bh, 6, t.border);
+        int x0, w;
+        if (frac >= 0) {
+            x0 = bx;
+            w = std::max(bh, (int)std::lround(bw * std::min(1.0f, frac)));
+        } else {
+            // a third of the bar gliding from end to end and back
+            float k = (pf_.local_clock_ms() % 1600) / 800.0f;
+            k = k > 1 ? 2 - k : k;
+            k = k * k * (3 - 2 * k);
+            w = bw / 3;
+            x0 = bx + (int)std::lround((bw - w) * k);
+        }
+        top.fill_round_rect(x0, by, w, bh, 6, t.accent);
+        top.fill_round_rect(x0 + 3, by + 2, std::max(0, w - 6), 3, 1, rgba(255, 255, 255, 80));  // gloss
+    }
     draws++;
     pf_.present(top, bottom);
+}
+
+// Runs job on the collection thread while this one keeps the progress screen
+// moving. poll, called each frame, may update the detail line and returns how
+// far along it is (0..1) or -1 if that isn't known. The job mustn't call
+// progress() or eng(): it's on another thread.
+void App::run_busy(const std::string& title, const std::string& detail, const std::function<void()>& job,
+                   const std::function<float(std::string&)>& poll) {
+    eng();  // anything queued before it finishes first
+    std::atomic<bool> done{false};
+    worker_.submit([&] {
+        job();
+        done = true;
+    });
+    std::string d = detail;
+    while (!done) {
+        float f = poll ? poll(d) : -1.0f;
+        progress(title, d, f);  // waits for the screen's next frame
+    }
+    worker_.wait();
+}
+
+// what a running sync has done so far, for the progress screen
+static std::string sync_line(const Engine::NetProgress& p) {
+    if (p.stage == "finalizing") return "Finishing";
+    if (p.stage == "syncing") {
+        if (!p.sent && !p.received) return "Comparing changes";
+        return std::to_string(p.sent) + " sent · " + std::to_string(p.received) + " received";
+    }
+    return "Connecting";
 }
 
 // ---------------------------------------------------------------- updates
@@ -654,7 +705,7 @@ void App::install_update_flow() {
         last = now;
         char line[96];
         snprintf(line, sizeof line, "%.1f of %.1f MB. Don't turn off the 3DS.", done / 1048576.0, total / 1048576.0);
-        progress("Downloading Clamshell " + version + "…", line);
+        progress("Downloading Clamshell " + version + "…", line, total ? (float)done / total : -2);
         return true;
     };
     shown(0, update_->size);
@@ -855,8 +906,28 @@ void App::sync_flow(bool automatic) {
         }
         return;
     }
-    SyncOutcome r = eng()->sync(settings_.endpoint, settings_.hkey,
-                                  [this](const std::string& s) { progress("Syncing…", s); });
+    Engine* e = eng();
+    SyncOutcome r;
+    std::mutex stage_m;
+    std::string stage = "Connecting";  // the C++ engine reports in words instead
+    run_busy(
+        "Syncing…", stage,
+        [&] {
+            r = e->sync(settings_.endpoint, settings_.hkey, [&](const std::string& s) {
+                std::lock_guard<std::mutex> l(stage_m);
+                stage = s;
+            });
+        },
+        [&](std::string& d) {
+            Engine::NetProgress p = e->net_progress();
+            if (p.kind == "sync") {
+                d = sync_line(p);
+            } else {
+                std::lock_guard<std::mutex> l(stage_m);
+                d = stage;
+            }
+            return -1.0f;
+        });
     pf_.net_down();
     if (r.new_endpoint) {
         settings_.endpoint = *r.new_endpoint;
@@ -913,18 +984,27 @@ void App::full_download_flow() {
         show_message("No network", err, eng()->is_open() ? Mode::Decks : Mode::Setup);
         return;
     }
-    size_t last_mb = (size_t)-1;
+    // bytes so far: the C++ engine reports them through on_bytes, Anki's through net_progress
+    std::atomic<size_t> got{0}, of{0};
     auto on_bytes = [&](size_t done, size_t total) {
-        size_t mb = done / (1024 * 1024);
-        if (mb != last_mb) {
-            last_mb = mb;
+        got = done;
+        of = total;
+    };
+    Engine* e = eng();
+    bool ok = false;
+    run_busy(
+        "Downloading collection…", "Connecting",
+        [&] { ok = e->full_download(settings_.endpoint, settings_.hkey, col_path_, on_bytes, err); },
+        [&](std::string& d) {
+            Engine::NetProgress p = e->net_progress();
+            size_t done = p.kind == "full" ? p.done : got.load(), total = p.kind == "full" ? p.total : of.load();
+            if (!done && !total) return -1.0f;
             char buf[64];
             if (total) snprintf(buf, sizeof buf, "%.1f of %.1f MB", done / 1048576.0, total / 1048576.0);
             else snprintf(buf, sizeof buf, "%.1f MB", done / 1048576.0);
-            progress("Downloading collection…", buf);
-        }
-    };
-    bool ok = eng()->full_download(settings_.endpoint, settings_.hkey, col_path_, on_bytes, err);
+            d = buf;
+            return total ? (float)done / total : -1.0f;
+        });
     pf_.net_down();
     if (!ok) {
         show_error("Download failed", err, eng()->is_open() ? Mode::Decks : Mode::Setup);
@@ -948,7 +1028,7 @@ void App::media_flow(int64_t deck_id, bool quiet) {
 // quiet: fetching before a study session; never interrupt it with a message
 void App::fetch_media(const std::vector<std::string>& names, bool quiet) {
     std::string err;
-    progress("Downloading images…", std::to_string(names.size()) + " files");
+    progress("Downloading images…", std::to_string(names.size()) + " files", 0);
     if (!pf_.net_up(err)) {
         if (!quiet) show_message("No network", err, Mode::Decks);
         return;
@@ -957,7 +1037,8 @@ void App::fetch_media(const std::vector<std::string>& names, bool quiet) {
     client.hkey = settings_.hkey;
     MediaDownloadResult res;
     bool ok = download_media(client, names, media_dir_, res, err, [this](int done, int total) {
-        progress("Downloading images…", std::to_string(done) + " of " + std::to_string(total));
+        progress("Downloading images…", std::to_string(done) + " of " + std::to_string(total),
+                 total ? (float)done / total : -2);
     });
     pf_.net_down();
     if (quiet) return;  // study anyway; missing images just don't show
@@ -1227,9 +1308,12 @@ void App::run_deck_menu_item(const MenuItem& it) {
         mode_ = Mode::Decks;
     };
     if (it.id == "rebuild" || it.id == "empty") {
-        progress(it.id == "rebuild" ? "Rebuilding…" : "Emptying…", deck_menu_name_);
         int cards = 0;
-        bool ok = it.id == "rebuild" ? eng()->rebuild_filtered(deck, cards, err) : eng()->empty_filtered(deck, err);
+        bool ok = false, rebuild = it.id == "rebuild";
+        Engine* e = eng();
+        run_busy(rebuild ? "Rebuilding…" : "Emptying…", deck_menu_name_, [&] {
+            ok = rebuild ? e->rebuild_filtered(deck, cards, err) : e->empty_filtered(deck, err);
+        });
         back_to_decks();
         if (!ok) show_message(it.id == "rebuild" ? "Couldn't rebuild" : "Couldn't empty", err, Mode::Decks);
         else if (it.id == "rebuild")
@@ -1252,9 +1336,11 @@ void App::run_deck_menu_item(const MenuItem& it) {
                   : it.id == "more_new"  ? CustomStudy::MoreNew
                   : it.id == "more_review" ? CustomStudy::MoreReviews
                                            : CustomStudy::Preview;
-        progress("Custom study…", deck_menu_name_);
         int64_t study = deck;
-        if (!eng()->custom_study(deck, cs, study, err)) {
+        bool ok = false;
+        Engine* e = eng();
+        run_busy("Custom study…", deck_menu_name_, [&] { ok = e->custom_study(deck, cs, study, err); });
+        if (!ok) {
             back_to_decks();
             show_message("Custom study", err, Mode::Decks);
             return;
@@ -1266,21 +1352,34 @@ void App::run_deck_menu_item(const MenuItem& it) {
 }
 
 void App::filtered_all(bool rebuild) {
-    progress(rebuild ? "Rebuilding filtered decks…" : "Emptying filtered decks…", "");
     int decks = 0, cards = 0;
     std::string errors;
-    for (const DeckEntry& d : eng()->decks()) {
-        if (!d.filtered) continue;
-        std::string err;
-        int n = 0;
-        bool ok = rebuild ? eng()->rebuild_filtered(d.id, n, err) : eng()->empty_filtered(d.id, err);
-        if (ok) {
-            decks++;
-            cards += n;
-        } else {
-            errors += d.full_name + ": " + err + "\n";
-        }
-    }
+    std::vector<DeckEntry> todo;
+    for (const DeckEntry& d : eng()->decks())
+        if (d.filtered) todo.push_back(d);
+    std::atomic<int> at{0};
+    Engine* e = eng();
+    run_busy(
+        rebuild ? "Rebuilding filtered decks…" : "Emptying filtered decks…", "",
+        [&] {
+            for (const DeckEntry& d : todo) {
+                std::string err;
+                int n = 0;
+                bool ok = rebuild ? e->rebuild_filtered(d.id, n, err) : e->empty_filtered(d.id, err);
+                if (ok) {
+                    decks++;
+                    cards += n;
+                } else {
+                    errors += d.full_name + ": " + err + "\n";
+                }
+                at++;
+            }
+        },
+        [&](std::string& d) {
+            int i = at;
+            d = std::to_string(std::min(i + 1, (int)todo.size())) + " of " + std::to_string(todo.size());
+            return todo.empty() ? -1.0f : (float)i / todo.size();
+        });
     build_rows();
     mode_ = Mode::Decks;
     std::string done = rebuild ? "Rebuilt " + std::to_string(decks) + (decks == 1 ? " deck, " : " decks, ") +
@@ -2487,7 +2586,10 @@ uint32_t App::ring_key() const {
     return 0;
 }
 
-// Hold the ring button: after a quarter of a second the ring of eight actions
+static const int RING_HOLD_MS = 170;  // longer is a hold, shorter a tap
+static const int RING_GROW_MS = 80;
+
+// Hold the ring button: after about a sixth of a second the ring of eight actions
 // appears on the bottom screen; push the circle pad or C-stick towards one and let go of
 // the button to do it (let go with the pad centred to cancel). A short tap
 // does the button's usual action.
@@ -2503,16 +2605,13 @@ bool App::on_ring(const Input& in) {
     if (!ring_pending_) return false;
     if (in.held & key) {
         ring_frames_++;
-        if (!ring_open_ && (pf_.local_clock_ms() - ring_press_ms_ >= 250 || ring_frames_ >= 15)) {
+        if (!ring_open_ && (pf_.local_clock_ms() - ring_press_ms_ >= RING_HOLD_MS || ring_frames_ >= 10)) {
             ring_open_ = true;
-            ring_anim_ = 0;
+            ring_open_ms_ = pf_.local_clock_ms();
             dirty = true;
         }
         if (!ring_open_) return false;  // still could be a tap: other buttons work meanwhile
-        if (ring_anim_ < 6) {  // growing in
-            ring_anim_++;
-            dirty = true;
-        }
+        if (pf_.local_clock_ms() - ring_open_ms_ < RING_GROW_MS) dirty = true;  // growing in
         if (std::abs(in.stick_x - ring_stick_x_) > 6 || std::abs(in.stick_y - ring_stick_y_) > 6) {
             ring_stick_x_ = in.stick_x;
             ring_stick_y_ = in.stick_y;
@@ -2563,16 +2662,24 @@ static const char* ring_icon(const std::string& a) {
 
 // A ring of eight wedges on the bottom screen, over the dimmed review: each
 // shows its action's icon; the one the circle pad points at lights up and
-// moves out a little, and its name is in the middle. It grows in over six
-// frames (~0.1 s) when it opens.
+// moves out a little, and its name is in the middle. It grows in over
+// RING_GROW_MS when it opens (straight away with Animations off).
 void App::draw_ring() {
     const Theme& t = theme(settings_.night);
-    float grow = std::min(1.0f, (ring_anim_ + 1) / 6.0f);
+    float grow = settings_.animations
+                     ? std::clamp((pf_.local_clock_ms() - ring_open_ms_ + 16) / (float)RING_GROW_MS, 0.0f, 1.0f)
+                     : 1.0f;
     float ease = 1 - (1 - grow) * (1 - grow) * (1 - grow);  // fast, then settling
     // dim what's behind
     uint8_t dim = (uint8_t)(170 * ease);
-    for (int y = 0; y < 240; y++)
-        for (int x = 0; x < 320; x++) bottom.blend(x, y, rgba(0, 0, 0), dim);
+    {
+        uint32_t keep = 256 - dim;  // darken in place: a multiply per pixel, not a blend
+        uint32_t* px = bottom.data();
+        for (int i = 0; i < 320 * 240; i++) {
+            uint32_t p = px[i];
+            px[i] = (p & 0xFF000000u) | ((((p & 0xFF00FF) * keep) >> 8) & 0xFF00FF) | ((((p & 0xFF00) * keep) >> 8) & 0xFF00);
+        }
+    }
     const float cx = 160, cy = 122;
     const float r_in = 40 * (0.7f + 0.3f * ease), r_out = 100 * (0.7f + 0.3f * ease), pop = 7;
     const float eighth = (float)M_PI / 4;

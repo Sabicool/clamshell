@@ -36,7 +36,19 @@ public:
         fprintf(stderr, "[sim] keyboard '%s' -> %s\n", hint.c_str(), password ? "****" : out.c_str());
         return true;
     }
-    void present(const Canvas&, const Canvas&) override {}
+    // SIM_BUSY_SHOTS=<dir>: every 20th "please wait" frame as a picture, to see progress bars
+    int presents = 0;
+    void present(const Canvas& top, const Canvas& bottom) override {
+        const char* dir = getenv("SIM_BUSY_SHOTS");
+        if (!dir || presents++ % 20) return;
+        Canvas out(400, 490, rgba(40, 40, 46));
+        for (int y = 0; y < 240; y++)
+            for (int x = 0; x < 400; x++) out.data()[(size_t)y * 400 + x] = top.data()[(size_t)y * 400 + x];
+        for (int y = 0; y < 240; y++)
+            for (int x = 0; x < 320; x++) out.data()[(size_t)(y + 250) * 400 + x + 40] = bottom.data()[(size_t)y * 320 + x];
+        out.save_png(std::string(dir) + "/busy-" + std::to_string(presents) + ".png");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     int64_t local_clock_ms() override {
         time_t t = time(nullptr);
         struct tm lt;

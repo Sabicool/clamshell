@@ -132,6 +132,15 @@ public:
                              const std::function<void(const std::string&)>& progress) = 0;
     virtual bool full_download(const std::string& endpoint, const std::string& hkey, const std::string& path,
                                const std::function<void(size_t, size_t)>& bytes, std::string& err) = 0;
+    // How a sync or full download running on another thread is going (safe to
+    // ask from the main thread meanwhile). Empty kind: nothing reported.
+    struct NetProgress {
+        std::string kind;   // "sync" or "full"
+        std::string stage;  // sync: "connecting", "syncing", "finalizing"
+        size_t sent = 0, received = 0;  // sync: changes each way
+        size_t done = 0, total = 0;     // full: bytes
+    };
+    virtual NetProgress net_progress() { return {}; }
 };
 
 std::unique_ptr<Engine> make_cpp_engine();

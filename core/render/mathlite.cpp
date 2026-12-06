@@ -404,6 +404,16 @@ std::string render_mathjax_in_html(const std::string& html) {
     std::string out;
     size_t i = 0;
     while (i < html.size()) {
+        if (html.compare(i, 4, "<!--") == 0) {
+            // a comment runs to "-->": its text isn't attributes, and an
+            // apostrophe in it ("aren't" in Malleus's settings notes) must not
+            // start a quote that hides the card's maths
+            size_t e = html.find("-->", i + 4);
+            size_t stop = e == std::string::npos ? html.size() : e + 3;
+            out += html.substr(i, stop - i);
+            i = stop;
+            continue;
+        }
         if (html[i] == '<') {
             // end of the tag, ignoring '>' inside quoted attribute values
             size_t e = std::string::npos;
