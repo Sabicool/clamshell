@@ -5,7 +5,8 @@
 
 A shell popping open, a bouncy run up to a sparkle, and a warm closing chord,
 made from the same bell and marimba sounds as the app's own (app/sfx.cpp).
-Mono 16-bit, 32 kHz, under the HOME Menu's 3 s limit.
+Stereo 16-bit, 32 kHz, under 3 s: the HOME Menu wants exactly two channels and
+at most 3 s, and plays anything else as beeps (3dbrew, BCWAV).
 """
 import math
 import os
@@ -84,8 +85,8 @@ peak = max(abs(v) for v in buf)
 scale = 0.85 / peak
 out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", "3ds", "art", "jingle.wav")
 with wave.open(out, "wb") as w:
-    w.setnchannels(1)
+    w.setnchannels(2)  # the same on both sides
     w.setsampwidth(2)
     w.setframerate(RATE)
-    w.writeframes(b"".join(struct.pack("<h", int(max(-1, min(1, v * scale)) * 32767)) for v in buf))
+    w.writeframes(b"".join(struct.pack("<hh", s, s) for s in (int(max(-1, min(1, v * scale)) * 32767) for v in buf)))
 print(f"{out}: {LENGTH} s")

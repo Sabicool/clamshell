@@ -84,17 +84,23 @@ bool install_cia(const std::string& url, size_t size, const std::function<bool(s
     std::vector<char> buf;
     const size_t CHUNK = 256 * 1024;
     buf.reserve(CHUNK);
+    // why a write failed: http_get would otherwise report it as "cancelled"
+    std::string write_err;
     auto flush = [&]() -> bool {
-        if (buf.empty()) return true;
-        u32 written = 0;
-        Result w = FSFILE_Write(cia, &written, offset, buf.data(), (u32)buf.size(), 0);
-        if (R_FAILED(w) || written != buf.size()) {
-            char b[80];
-            snprintf(b, sizeof b, "Couldn't write the update (error %08lX).", (unsigned long)w);
-            err = b;
-            return false;
+        size_t at = 0;
+        while (at < buf.size()) {  // the installer may take less than it's given
+            u32 written = 0;
+            Result w = FSFILE_Write(cia, &written, offset, buf.data() + at, (u32)(buf.size() - at), 0);
+            if (R_FAILED(w) || written == 0) {
+                char b[96];
+                snprintf(b, sizeof b, "Couldn't write the update at %.1f MB (error %08lX).", offset / 1048576.0,
+                         (unsigned long)w);
+                write_err = b;
+                return false;
+            }
+            offset += written;
+            at += written;
         }
-        offset += written;
         buf.clear();
         return true;
     };
@@ -106,11 +112,12 @@ bool install_cia(const std::string& url, size_t size, const std::function<bool(s
             return buf.size() < CHUNK || flush();
         },
         [&](size_t done, size_t total) { return progress(done, total ? total : size); });
+    if (!ok && !write_err.empty()) err = write_err;
     if (ok && resp.status != 200) {
         ok = false;
         err = "The download failed (HTTP " + std::to_string(resp.status) + ").";
     }
-    if (ok) ok = flush();
+    if (ok && !(ok = flush())) err = write_err;
     if (ok && size && offset != size) {
         ok = false;
         err = "The download stopped early. Try again.";
@@ -142,13 +149,16 @@ bool replace_3dsx(const std::string& path, const std::string& url, size_t size,
     }
     size_t got = 0;
     HttpResponse resp;
+    bool write_failed = false;
     bool ok = http_get(
         url, {{"Accept", "application/octet-stream"}}, resp, err,
         [&](const char* d, size_t n) {
             got += n;
-            return fwrite(d, 1, n, f) == n;
+            write_failed = fwrite(d, 1, n, f) != n;
+            return !write_failed;
         },
         [&](size_t done, size_t total) { return progress(done, total ? total : size); });
+    if (write_failed) err = "Couldn't write the update to the SD card (is it full?).";
     if (fclose(f) != 0) ok = false;
     if (ok && resp.status != 200) {
         ok = false;
@@ -771,11 +781,33 @@ int main() {
         },
         &app);
 
+    // ZL, ZR and the C-stick come from ir:rst on a New 3DS. hidInit starts it,
+    // but quietly carries on without them if that fails, so check, say why in
+    // the log, and try again now and then (a few seconds' worth)
+    bool new3ds = false;
+    APT_CheckNew3DS(&new3ds);
+    int irrst_tries = new3ds && !irrstSharedMem ? 20 : 0;
+    Result irrst_last = 0;
+    uint32_t irrst_frame = 0;
+    if (irrst_tries) app.note("ZL, ZR and the C-stick weren't connected at start; trying again");
+
     InputThread input;
     Input prev;
     uint32_t shown_draws = app.draws - 1;
     bool second_copy = true;
     while (aptMainLoop()) {
+        if (irrst_tries > 0 && irrst_frame++ % 30 == 0) {
+            Result r = irrstInit();
+            char line[120];
+            if (R_SUCCEEDED(r) && irrstSharedMem) {
+                irrst_tries = 0;
+                app.note("ZL, ZR and the C-stick are connected");
+            } else if (--irrst_tries == 0 || r != irrst_last) {
+                snprintf(line, sizeof line, "Couldn't connect ZL, ZR and the C-stick (error %08lX)", (unsigned long)r);
+                app.note(line);
+            }
+            irrst_last = r;
+        }
         Input in = input.take();
         if (!app.frame(in)) break;
         // Copying the canvases to the screens costs a few milliseconds a

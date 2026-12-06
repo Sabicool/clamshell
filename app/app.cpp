@@ -733,9 +733,17 @@ void App::install_update_flow() {
         progress("Downloading Clamshell " + version + "…", line, total ? (float)done / total : -2);
         return true;
     };
-    shown(0, update_->size);
-    bool ok = pf_.net_up(err) && pf_.install_update(update_->url, update_->size, shown, err);
-    pf_.net_down();
+    // a failed download or write is tried again (twice) before giving up
+    bool ok = false;
+    for (int attempt = 1; attempt <= 3 && !ok; attempt++) {
+        err.clear();
+        installing = false;
+        last = 0;
+        shown(0, update_->size);
+        ok = pf_.net_up(err) && pf_.install_update(update_->url, update_->size, shown, err);
+        pf_.net_down();
+        if (!ok && attempt < 3) log_line("Update to " + version + " failed, trying again", err);
+    }
     if (!ok) {
         log_line("Update to " + version + " failed", err);
         update_status_ = plain_error(err, settings_.endpoint);
