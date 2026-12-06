@@ -335,6 +335,7 @@ private:
     bool sfx_played_ = false;  // this frame, so the menus' click doesn't follow a chime
     void sfx(Sfx s);
     bool animating_ = false;  // draw again next frame
+    bool confirm_quit_ = false;  // the deck list is asking "Quit Clamshell?"
     // Settings → Theme (app/season.h): the one showing, its particles and the
     // top screen as drawn without them
     const SeasonTheme* season_ = nullptr;

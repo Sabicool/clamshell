@@ -4,7 +4,7 @@
 
 An Anki-compatible flashcard client for the New Nintendo 3DS. Clamshell is unofficial: it works with your [Anki](https://apps.ankiweb.net/) collection, but isn't made by the Anki team. It runs Anki's own backend (the Rust code at the heart of desktop Anki, compiled for the 3DS), so your collection is scheduled, rendered and synced by Anki itself; Clamshell adds an interface made for the console and a card renderer that shows cards' HTML, CSS, images, MathJax and template JavaScript.
 
-**Status: alpha (0.9.0).** It works day to day on a New 3DS, but expect rough edges, and keep backups of your collection as you would with any new client. It needs a New 3DS or New 2DS XL.
+**Status: alpha (0.9.1).** It works day to day on a New 3DS, but expect rough edges, and keep backups of your collection as you would with any new client. It needs a New 3DS or New 2DS XL.
 
 <p align="center"><img src="docs/screenshots/overview.png" alt="Deck list, a card with a stacked fraction, a card with an image, and night mode" width="100%"></p>
 <p align="center"><img src="docs/screenshots/features.png" alt="The More menu, the stylus scratchpad, the magnifier and button settings" width="100%"></p>
@@ -52,7 +52,7 @@ To just try it without a server, close desktop Anki and copy your `collection.an
 
 | Where | Buttons |
 |---|---|
-| Deck list | ↑↓ choose · ◀▶ collapse/expand · L/R page · **A** study · **X** sync · **Y** deck menu · **SELECT** settings · **START** quit |
+| Deck list | ↑↓ choose · ◀▶ collapse/expand · L/R page · **A** study · **X** sync · **Y** deck menu · **SELECT** settings · **START** quit (asks first) |
 | Deck menu (**Y**) | Custom study: study ahead, cram, forgotten cards, more new cards or reviews today, preview new cards (◀▶ sets how many). For filtered decks: rebuild and empty, one or all. **Optimise images** for today's cards or the whole deck, and download missing images. Also on the *Congratulations* screen when a deck is finished. |
 | Question | **A** show answer · ↑↓, circle pad or C-stick scroll · **SELECT** undo · **START** back to decks |
 | Answer | **B** Again · **Y** Hard · **A** Good · **X** Easy, or tap the buttons |

@@ -22,6 +22,9 @@ namespace anki {
 
 using namespace ui;
 
+// The deck list's "Quit Clamshell?" (START)
+static const Rect QUIT_BTN = {20, 96, 280, 50}, STAY_BTN = {20, 160, 280, 40};
+
 // ---------------------------------------------------------------- settings
 
 void Settings::load(const std::string& path) {
@@ -371,7 +374,20 @@ bool App::frame(const Input& in) {
     switch (mode_) {
         case Mode::Setup: on_setup(in); break;
         case Mode::Decks:
-            if (in.down & K_START) return false;
+            // START asks first: it's easy to press by accident
+            if (confirm_quit_) {
+                if ((in.down & (K_A | K_START)) || (in.touch_down && hit(QUIT_BTN, in.tx, in.ty))) return false;
+                if ((in.down & K_B) || (in.touch_down && hit(STAY_BTN, in.tx, in.ty))) {
+                    confirm_quit_ = false;
+                    dirty = true;
+                }
+                break;
+            }
+            if (in.down & K_START) {
+                confirm_quit_ = true;
+                dirty = true;
+                break;
+            }
             on_decks(in);
             break;
         case Mode::Review: on_review(in); break;
@@ -1204,6 +1220,20 @@ void App::draw_decks() {
     button(bottom, fonts_, {{165, 150, 145, 44}, "Sync", "", "X", t.good}, settings_.night);
     button(bottom, fonts_, {{10, 200, 145, 32}, "Deck…", "", "Y", t.hard}, settings_.night);
     button(bottom, fonts_, {{165, 200, 145, 32}, "Settings", "", "SEL", t.hard}, settings_.night);
+    if (confirm_quit_) {
+        ui::begin_buttons();  // only this question's buttons can be pressed
+        bottom.resize(320, 240, t.bg);
+        text_centered(bottom, fonts_, {0, 22, 320, 30}, "Quit Clamshell?", 20, t.text, FACE_SANS_BOLD);
+        int waiting = sync_state_.reviews;
+        std::string note = waiting > 0 ? "Your reviews are saved. " + std::to_string(waiting) +
+                                             (waiting == 1 ? " is" : " are") + " waiting to sync next time."
+                                       : "Your reviews are saved.";
+        auto lines = wrap(fonts_, note, 13, 280);
+        for (size_t i = 0; i < lines.size() && i < 2; i++)
+            text_centered(bottom, fonts_, {0, 56 + (int)i * 17, 320, 17}, lines[i], 13, t.dim);
+        button(bottom, fonts_, {QUIT_BTN, "Quit", "", "A", t.again}, settings_.night);
+        button(bottom, fonts_, {STAY_BTN, "Keep studying", "", "B", t.hard}, settings_.night);
+    }
 }
 
 // ---------------------------------------------------------------- deck menu
