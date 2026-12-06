@@ -219,7 +219,7 @@ img.clamshell-emoji { height: 1.15em; width: auto; max-width: none; vertical-ali
 hr#answer { margin: 8px 0; }
 table { border-collapse: collapse; }
 sub, sup { font-size: 75%; }
-.mjx { white-space: nowrap; }
+.mjx { white-space: nowrap; display: inline-block; }  /* one box: a line never breaks inside a formula (litehtml ignores nowrap across its spans) */
 .mjx-frac { display: inline-table; vertical-align: middle; border-collapse: collapse; font-size: 85%; margin: 0 2px; }
 .mjx-frac .mjx-frac { font-size: 100%; }
 .mjx-dfrac { font-size: 100%; }
@@ -557,6 +557,124 @@ std::shared_ptr<Image> decode_png(FILE* f) {
     return img;
 }
 
+// nanosvg ignores <use>, so labels that SVG exporters (dvisvgm, cairo,
+// matplotlib) draw as glyphs defined once in <defs> and placed with <use>
+// vanish. This copies what each <use> points to in its place, inside a <g>
+// moved by its x and y, before nanosvg sees the file.
+namespace {
+// the value of attribute `name` in the start tag `tag`, or npos in `at`
+std::string svg_attr(const std::string& tag, const char* name, size_t* at = nullptr) {
+    size_t n = strlen(name);
+    for (size_t i = tag.find(name); i != std::string::npos; i = tag.find(name, i + 1)) {
+        char before = i ? tag[i - 1] : ' ';
+        if (!isspace((unsigned char)before)) continue;
+        size_t j = i + n;
+        while (j < tag.size() && isspace((unsigned char)tag[j])) j++;
+        if (j >= tag.size() || tag[j] != '=') continue;
+        j++;
+        while (j < tag.size() && isspace((unsigned char)tag[j])) j++;
+        if (j >= tag.size() || (tag[j] != '"' && tag[j] != '\'')) continue;
+        size_t e = tag.find(tag[j], j + 1);
+        if (e == std::string::npos) return "";
+        if (at) *at = i;
+        return tag.substr(j + 1, e - j - 1);
+    }
+    if (at) *at = std::string::npos;
+    return "";
+}
+std::string tag_name(const std::string& s, size_t lt) {
+    size_t e = lt + 1;
+    while (e < s.size() && (isalnum((unsigned char)s[e]) || s[e] == ':' || s[e] == '-' || s[e] == '_')) e++;
+    return s.substr(lt + 1, e - lt - 1);
+}
+// end of the element starting at `lt` (just past its end tag or "/>")
+size_t element_end(const std::string& s, size_t lt) {
+    size_t gt = s.find('>', lt);
+    if (gt == std::string::npos) return std::string::npos;
+    if (s[gt - 1] == '/') return gt + 1;
+    std::string name = tag_name(s, lt);
+    int depth = 1;
+    size_t i = gt + 1;
+    while (depth > 0) {
+        size_t o = s.find('<', i);
+        if (o == std::string::npos) return std::string::npos;
+        if (s.compare(o, 2, "</") == 0) {
+            if (tag_name(s, o + 1) == name) depth--;
+        } else if (s[o + 1] != '!' && s[o + 1] != '?' && tag_name(s, o) == name) {
+            size_t g = s.find('>', o);
+            if (g == std::string::npos) return std::string::npos;
+            if (s[g - 1] != '/') depth++;
+        }
+        i = s.find('>', o);
+        if (i == std::string::npos) return std::string::npos;
+        i++;
+    }
+    return i;
+}
+}  // namespace
+
+std::string expand_svg_uses(const std::string& in) {
+    if (in.find("<use") == std::string::npos) return in;
+    // what each id names: the insides of a <g> or <symbol>, otherwise the element
+    std::unordered_map<std::string, std::string> defs;
+    for (size_t i = in.find(" id="); i != std::string::npos; i = in.find(" id=", i + 1)) {
+        size_t lt = in.rfind('<', i);
+        if (lt == std::string::npos || in.find('>', lt) < i) continue;
+        size_t gt = in.find('>', lt), end = element_end(in, lt);
+        if (gt == std::string::npos || end == std::string::npos) continue;
+        std::string start = in.substr(lt, gt + 1 - lt), name = tag_name(in, lt);
+        std::string id = svg_attr(start, "id");
+        if (id.empty() || defs.count(id)) continue;
+        if ((name == "g" || name == "symbol") && in[gt - 1] != '/') {
+            defs[id] = in.substr(gt + 1, in.rfind('<', end - 1) - gt - 1);
+        } else {
+            size_t at;
+            svg_attr(start, "id", &at);
+            std::string el = in.substr(lt, end - lt);
+            el.replace(at, 2, "data-id");  // a copy mustn't claim the id again
+            defs[id] = el;
+        }
+    }
+    std::string out = in;
+    for (int pass = 0; pass < 4 && out.find("<use") != std::string::npos; pass++) {  // <use> inside what's copied
+        std::string next;
+        next.reserve(out.size() * 2);
+        size_t i = 0;
+        for (size_t u = out.find("<use", i); u != std::string::npos; u = out.find("<use", i)) {
+            char c = u + 4 < out.size() ? out[u + 4] : 0;
+            size_t end = element_end(out, u);
+            if (!(isspace((unsigned char)c) || c == '/' || c == '>') || end == std::string::npos) {
+                next.append(out, i, u + 4 - i);
+                i = u + 4;
+                continue;
+            }
+            next.append(out, i, u - i);
+            std::string tag = out.substr(u, out.find('>', u) + 1 - u);
+            std::string href = svg_attr(tag, "xlink:href");
+            if (href.empty()) href = svg_attr(tag, "href");
+            auto d = href.size() > 1 && href[0] == '#' ? defs.find(href.substr(1)) : defs.end();
+            if (d != defs.end() && next.size() + d->second.size() < (8u << 20)) {
+                std::string x = svg_attr(tag, "x"), y = svg_attr(tag, "y"), t = svg_attr(tag, "transform");
+                std::string tf = t;
+                if (!x.empty() || !y.empty())
+                    tf += (tf.empty() ? "" : " ") + std::string("translate(") + (x.empty() ? "0" : x) + "," +
+                          (y.empty() ? "0" : y) + ")";
+                next += "<g";
+                if (!tf.empty()) next += " transform=\"" + tf + "\"";
+                for (const char* a : {"fill", "stroke", "stroke-width", "style", "opacity", "fill-opacity", "class"}) {
+                    std::string v = svg_attr(tag, a);
+                    if (!v.empty()) next += std::string(" ") + a + "=\"" + v + "\"";
+                }
+                next += ">" + d->second + "</g>";
+            }
+            i = end;
+        }
+        next.append(out, i, std::string::npos);
+        out.swap(next);
+    }
+    return out;
+}
+
 thread_local long t_file_bytes = -1;  // size of the file decode_file last read, -1 if it couldn't
 
 std::shared_ptr<Image> decode_file(const std::string& path, const std::string& name) {
@@ -565,7 +683,17 @@ std::shared_ptr<Image> decode_file(const std::string& path, const std::string& n
     if (svg) {
         // Image Occlusion masks are SVG; rasterise them with nanosvg.
         std::shared_ptr<Image> img;
-        NSVGimage* doc = nsvgParseFromFile(path.c_str(), "px", 96.0f);
+        NSVGimage* doc = nullptr;
+        if (FILE* f = fopen(path.c_str(), "rb")) {
+            std::string text;
+            char chunk[16384];
+            size_t got;
+            while ((got = fread(chunk, 1, sizeof chunk, f)) > 0) text.append(chunk, got);
+            fclose(f);
+            t_file_bytes = (long)text.size();
+            text = expand_svg_uses(text);
+            doc = nsvgParse(&text[0], "px", 96.0f);  // parses in place
+        }
         if (doc && doc->width > 0 && doc->height > 0) {
             int w, h;
             fit((int)doc->width, (int)doc->height, w, h);
@@ -824,7 +952,9 @@ std::shared_ptr<Image> qoi_decode(const std::vector<uint8_t>& d) {
 
 // where an image's copy lives: 256 small folders, so finding one is quick on FAT
 std::string cache_path(const std::string& name, std::string* dir_out = nullptr) {
-    uint64_t h = fnv1a(name);
+    // SVGs' copies from before <use> was drawn (0.9.2) lack their labels: a new name leaves them behind
+    bool svg = name.size() > 4 && strcasecmp(name.c_str() + name.size() - 4, ".svg") == 0;
+    uint64_t h = fnv1a(svg ? name + "\n2" : name);
     char sub[8], file[24];
     snprintf(sub, sizeof sub, "%02x", (unsigned)(h >> 56));
     snprintf(file, sizeof file, "%016llx", (unsigned long long)h);

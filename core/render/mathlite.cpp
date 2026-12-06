@@ -60,6 +60,7 @@ std::string escape(char c) {
 // Spacing as MathJax gives it: relations get a wider gap than binary operators.
 const char* const REL_SP = "\u2004";  // three-per-em
 const char* const BIN_SP = "\u2005";  // four-per-em
+const char* const BREAK = "\x01";       // where a formula may wrap (render_mathjax splits there)
 
 bool is_relation(const std::string& name) {
     static const char* r[] = {"ge", "geq", "geqslant", "le", "leq", "leqslant", "neq", "ne", "approx", "sim",
@@ -81,7 +82,7 @@ bool is_binary(const std::string& name) {
 
 class Parser {
 public:
-    explicit Parser(const std::string& s) : s_(s) {}
+    explicit Parser(const std::string& s, int nest = 0) : s_(s), nest_(nest) {}
     std::string parse_all() {
         std::string out;
         while (i_ < s_.size()) out += parse_atom(true);
@@ -90,6 +91,7 @@ public:
 
 private:
     const std::string& s_;
+    int nest_ = 0;  // inside braces, a command's arguments or a cell: no line breaks there
     size_t i_ = 0;
 
     void skip_ws() {
@@ -100,16 +102,19 @@ private:
     std::string parse_arg() {
         skip_ws();
         if (i_ >= s_.size()) return "";
+        nest_++;
+        std::string out;
         if (s_[i_] == '{') {
             i_++;
             prev_operand_ = false;  // a group starts afresh: {-b} is a sign
-            std::string out;
             // spaces before the closing brace are allowed: {\ce{CO2} }
             for (skip_ws(); i_ < s_.size() && s_[i_] != '}'; skip_ws()) out += parse_atom(true);
             if (i_ < s_.size()) i_++;
-            return out;
+        } else {
+            out = parse_atom(false);
         }
-        return parse_atom(false);
+        nest_--;
+        return out;
     }
 
     std::string raw_group() {
@@ -251,7 +256,7 @@ private:
             t += "<tr>";
             if (ri == 0 && *lf) t += fence(lf);
             for (size_t ci = 0; ci < r.size(); ci++) {
-                Parser cell(r[ci]);
+                Parser cell(r[ci], 1);  // a cell never wraps
                 const char* cls = env == "aligned" ? (ci % 2 ? "mjx-cell mjx-l" : "mjx-cell mjx-r")
                                   : left_align     ? "mjx-cell mjx-l"
                                                    : "mjx-cell";
@@ -270,7 +275,8 @@ private:
         prev_operand_ = false;
         if (script_ || (!relation && !was_operand)) return sym;
         const char* sp = relation ? REL_SP : BIN_SP;
-        return sp + sym + sp;
+        // a line may break after a relation at the top level, as KaTeX allows
+        return sp + sym + sp + (relation && nest_ == 0 ? BREAK : "");
     }
 
     std::string parse_primary(bool was_operand = true) {
@@ -395,7 +401,13 @@ std::string tex_to_html(const std::string& tex) {
         } else t += tex[i];
     }
     Parser p(t);
-    return "<span class=\"mjx\">" + p.parse_all() + "</span>";
+    // each piece is one unbreakable box (see .mjx), so a line breaks only between them
+    std::string body = p.parse_all(), out;
+    size_t a = 0;
+    for (size_t b; (b = body.find(BREAK, a)) != std::string::npos; a = b + 1)
+        if (b > a) out += "<span class=\"mjx\">" + body.substr(a, b - a) + "</span>";
+    if (a < body.size() || out.empty()) out += "<span class=\"mjx\">" + body.substr(a) + "</span>";
+    return out;
 }
 
 std::string render_mathjax_in_html(const std::string& html) {
