@@ -79,14 +79,25 @@ static const SeasonTheme* find_theme(const std::string& id) {
     return nullptr;
 }
 
+// Christmas in the southern hemisphere is in summer: red and gold blossoms
+// (Christmas bush, pōhutukawa) drift down instead of snow, under the same lights
+static const SeasonTheme SUMMER_CHRISTMAS = {
+    "christmas", "Summer Christmas", Fx::Petals, Icon::Tree, rgba(0xb8, 0x32, 0x2a), rgba(0xd9, 0x52, 0x45),
+    {rgba(0xc8, 0x36, 0x2b), rgba(0xa8, 0x23, 0x1c), rgba(0xe0, 0xb0, 0x3a), rgba(0x2e, 0x8b, 0x57)}, true};
+
+static const SeasonTheme* for_hemisphere(const SeasonTheme* t, bool southern) {
+    if (southern && t && std::string(t->id) == "christmas") return &SUMMER_CHRISTMAS;
+    return t;
+}
+
 const SeasonTheme* resolve_theme(const std::string& id, bool southern, int month, int day) {
     if (id != "seasonal") {
         const SeasonTheme* t = find_theme(id);
-        return t && t->fx != Fx::None ? t : nullptr;
+        return t && t->fx != Fx::None ? for_hemisphere(t, southern) : nullptr;
     }
     if ((month == 12 && day == 31) || (month == 1 && day == 1)) return find_theme("new-year");
     if (month == 10 && day >= 25) return find_theme("halloween");
-    if (month == 12 && day <= 26) return find_theme("christmas");
+    if (month == 12 && day <= 26) return for_hemisphere(find_theme("christmas"), southern);
     int m = southern ? (month + 5) % 12 + 1 : month;  // the northern month with the same season
     if (m >= 3 && m <= 5) return find_theme("spring");
     if (m >= 6 && m <= 8) return find_theme("summer");

@@ -3239,6 +3239,7 @@ void App::draw_settings() {
                 for (auto& th : season_themes())
                     if (settings_.theme == th.id) name = th.name;
                 if (settings_.theme == "seasonal" && season_) name += std::string(" (") + season_->name + ")";
+                else if (season_ && name != season_->name) name = season_->name;  // Christmas in the south
                 value = "‹ " + name + " ›";
                 break;
             }
@@ -3275,7 +3276,7 @@ void App::draw_settings() {
             break;
         case 3:
             help = "Which half of the world you're in, so that Seasonal brings snow in July in Australia and in "
-                   "January in Europe.";
+                   "January in Europe, and Christmas comes in summer in the south, with blossoms instead of snow.";
             break;
         case 4:
             help = "Screens slide and fade into each other, buttons sink when pressed, the highlight glides "
