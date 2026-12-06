@@ -23,7 +23,7 @@ An Anki-compatible flashcard client for the New Nintendo 3DS. Clamshell is unoff
 
 ## Syncing and AnkiWeb
 
-Clamshell syncs with **AnkiWeb**, using Anki's own sync code (the same code desktop Anki uses). AnkiWeb's [terms](https://ankiweb.net/account/terms) only allow Anki's own apps unless the Anki team agrees otherwise; they have kindly allowed Clamshell to sync with it, on the understanding that it stays reasonably up to date with Anki. Sign in with your usual AnkiWeb email and password and your 3DS syncs alongside your other devices, with nothing to set up.
+Clamshell syncs with **AnkiWeb**, using Anki's own sync code (the same code desktop Anki uses). Sign in with your usual AnkiWeb email and password and your 3DS syncs alongside your other devices, with nothing to set up.
 
 If you'd rather keep your collection on your own machine, Clamshell also syncs with a **self-hosted sync server**. That server is part of Anki itself ([manual](https://docs.ankiweb.net/sync-server.html)), and desktop Anki, AnkiDroid and AnkiMobile can all use it in place of AnkiWeb. Ways to run one:
 
@@ -34,7 +34,7 @@ Then point desktop Anki at it (Preferences → Syncing → Self-hosted sync serv
 
 ## Getting started
 
-You need a New 3DS or New 2DS XL with the Homebrew Launcher (any custom firmware set-up, e.g. from [3ds.hacks.guide](https://3ds.hacks.guide/)). The original 3DS and 2DS don't have the memory or speed for Anki's backend.
+You need a New 3DS or New 2DS XL with the Homebrew Launcher (any custom firmware set-up, e.g. from [3ds.hacks.guide](https://3ds.hacks.guide/)). The original 3DS and 2DS have not been formally tested and probably don't have the memory or speed for Anki's backend. I don't have any intention on developing support for them.
 
 1. **Install the app.** From the [latest release](https://github.com/Sabicool/clamshell/releases), either install `clamshell.cia` with FBI so Clamshell is on the HOME Menu, or copy `clamshell.3dsx` to `sdmc:/3ds/` to open it from the Homebrew Launcher.
 2. **Sync desktop Anki** so AnkiWeb has your latest reviews.
