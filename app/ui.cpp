@@ -1,5 +1,6 @@
 #include "ui.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace anki::ui {
@@ -81,27 +82,130 @@ float paragraph(Canvas& c, FontLib& f, float x, float y, float max_w, const std:
     return y;
 }
 
-void button(Canvas& c, FontLib& f, const Button& b, bool night) {
+namespace {
+Press g_press;
+struct Drawn {
+    Button b;
+    bool night, pressed;
+    uint32_t bg;  // what's around it, to clear it with
+};
+std::vector<Drawn> g_drawn;
+
+uint32_t shade(uint32_t c, float k) {  // k < 1 darker, > 1 lighter (towards white)
+    int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
+    auto f = [&](int v) {
+        float o = k <= 1 ? v * k : v + (255 - v) * (k - 1);
+        return (uint8_t)std::clamp((int)std::lround(o), 0, 255);
+    };
+    return rgba(f(r), f(g), f(b), (c >> 24) & 0xFF);
+}
+
+uint32_t mix(uint32_t a, uint32_t b, float k) {
+    auto ch = [&](int s) {
+        float x = ((a >> s) & 0xFF) * (1 - k) + ((b >> s) & 0xFF) * k;
+        return (uint32_t)std::lround(x) << s;  // alpha too, for the gloss
+    };
+    return ch(24) | ch(16) | ch(8) | ch(0);
+}
+
+// a rounded rectangle shaded from `top` to `bot`
+void gradient_round_rect(Canvas& c, int x, int y, int w, int h, int radius, uint32_t top, uint32_t bot) {
+    radius = std::min(radius, std::min(w, h) / 2);
+    for (int yy = 0; yy < h; yy++) {
+        int inset = 0;
+        int dy = yy < radius ? radius - yy : (yy >= h - radius ? yy - (h - radius - 1) : 0);
+        if (dy > 0) inset = radius - (int)std::lround(std::sqrt((double)radius * radius - (double)dy * dy));
+        c.fill_rect(x + inset, y + yy, w - 2 * inset, 1, mix(top, bot, h > 1 ? yy / (float)(h - 1) : 0));
+    }
+}
+
+bool is_pressed(const Button& b) {
+    if (!g_press.on) return false;
+    if (g_press.touching && b.r.contains(g_press.tx, g_press.ty)) return true;
+    return !b.hint.empty() && std::find(g_press.hints.begin(), g_press.hints.end(), b.hint) != g_press.hints.end();
+}
+
+void draw_button(Canvas& c, FontLib& f, const Button& b, bool night, bool down) {
     const Theme& t = theme(night);
     uint32_t col = b.color ? b.color : t.accent;
-    c.fill_round_rect(b.r.x, b.r.y + 2, b.r.w, b.r.h, 8, rgba(0, 0, 0, 40));
-    c.fill_round_rect(b.r.x, b.r.y, b.r.w, b.r.h, 8, col);
-    bool has_sub = !b.sub.empty();
-    Rect main = b.r;
-    if (has_sub) {
-        main.h = b.r.h * 6 / 10;
-        main.y += b.r.h / 10;
+    const int lip = 3;  // the darker edge under a raised button
+    Rect r = b.r;
+    if (down) r.y += lip - 1;
+    if (!down) {
+        c.fill_round_rect(r.x, r.y + lip + 1, r.w, r.h, 9, rgba(0, 0, 0, night ? 70 : 35));  // shadow
+        c.fill_round_rect(r.x, r.y + lip, r.w, r.h, 9, shade(col, 0.68f));                  // lip
+    } else {
+        c.fill_round_rect(r.x, r.y + 1, r.w, r.h, 9, shade(col, 0.6f));
     }
+    c.fill_round_rect(r.x, r.y, r.w, r.h, 9, shade(col, 0.55f));  // outline
+    if (!down) {
+        gradient_round_rect(c, r.x + 1, r.y + 1, r.w - 2, r.h - 2, 8, shade(col, 1.22f), col);
+        // gloss on the upper half, and a thin highlight along the top edge
+        gradient_round_rect(c, r.x + 2, r.y + 2, r.w - 4, (r.h - 4) / 2, 7, rgba(255, 255, 255, 70),
+                            rgba(255, 255, 255, 18));
+        c.fill_rect(r.x + 9, r.y + 1, r.w - 18, 1, rgba(255, 255, 255, 110));
+    } else {
+        gradient_round_rect(c, r.x + 1, r.y + 1, r.w - 2, r.h - 2, 8, shade(col, 0.78f), shade(col, 0.9f));
+    }
+    bool has_sub = !b.sub.empty();
+    Rect main = r;
+    if (has_sub) {
+        main.h = r.h * 6 / 10;
+        main.y += r.h / 10;
+    }
+    // embossed: a faint shadow under the label
+    Rect sh = main;
+    sh.y += 1;
+    text_centered(c, f, sh, b.label, has_sub ? 15 : 16, rgba(0, 0, 0, 60), FACE_SANS_BOLD);
     text_centered(c, f, main, b.label, has_sub ? 15 : 16, t.accent_text, FACE_SANS_BOLD);
     if (has_sub) {
-        Rect sub{b.r.x, b.r.y + b.r.h * 6 / 10, b.r.w, b.r.h * 3 / 10};
+        Rect sub{r.x, r.y + r.h * 6 / 10, r.w, r.h * 3 / 10};
         text_centered(c, f, sub, b.sub, 13, rgba(255, 255, 255, 220));
     }
     if (!b.hint.empty()) {
-        float w = text_w(f, b.hint, 11, FACE_SANS_BOLD) + 8;
-        c.fill_round_rect(b.r.x + 5, b.r.y + 5, (int)w, 15, 7, rgba(255, 255, 255, 70));
-        text(c, f, b.r.x + 9, b.r.y + 5, b.hint, 11, t.accent_text, FACE_SANS_BOLD);
+        // the console's own button glyphs: a white disc for A B X Y L R, a pill for the rest
+        uint32_t ink = shade(col, 0.8f);
+        if (b.hint.size() == 1) {
+            bool narrow = r.w < 100;  // the rating buttons: keep clear of the label
+            int rad = narrow ? 6 : 8, cx = r.x + rad + 4, cy = r.y + rad + 4;
+            float px = narrow ? 9.0f : 11.0f;
+            c.fill_circle(cx, cy + 1, rad, rgba(0, 0, 0, 50));
+            c.fill_circle(cx, cy, rad, rgba(255, 255, 255, 235));
+            float w = text_w(f, b.hint, px, FACE_SANS_BOLD);
+            text(c, f, cx - w / 2, cy - px * 0.62f, b.hint, px, ink, FACE_SANS_BOLD);
+        } else {
+            float w = text_w(f, b.hint, 10, FACE_SANS_BOLD) + 10;
+            c.fill_round_rect(r.x + 5, r.y + 6, (int)w, 15, 7, rgba(0, 0, 0, 50));
+            c.fill_round_rect(r.x + 5, r.y + 5, (int)w, 15, 7, rgba(255, 255, 255, 235));
+            text(c, f, r.x + 10, r.y + 6, b.hint, 10, ink, FACE_SANS_BOLD);
+        }
     }
+}
+}  // namespace
+
+void button(Canvas& c, FontLib& f, const Button& b, bool night) {
+    // the background just outside its corner, for redrawing it on a press
+    int bx = std::clamp(b.r.x, 0, c.width() - 1), by = std::clamp(b.r.y, 0, c.height() - 1);
+    Drawn d{b, night, is_pressed(b), c.get(bx, by)};
+    draw_button(c, f, b, night, d.pressed);
+    g_drawn.push_back(d);
+}
+
+void set_press(const Press& p) { g_press = p; }
+void begin_buttons() { g_drawn.clear(); }
+
+bool update_pressed(Canvas& c, FontLib& f, Button* began) {
+    bool any = false;
+    for (auto& d : g_drawn) {
+        bool now = is_pressed(d.b);
+        if (now == d.pressed) continue;
+        d.pressed = now;
+        if (now && began && !any) *began = d.b;
+        c.fill_rect(d.b.r.x, d.b.r.y, d.b.r.w, d.b.r.h + 5, d.bg);
+        draw_button(c, f, d.b, d.night, now);
+        any = true;
+    }
+    return any;
 }
 
 bool hit(const Rect& r, int x, int y) { return r.contains(x, y); }

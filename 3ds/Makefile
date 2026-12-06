@@ -99,6 +99,7 @@ cia-pack:
 		-icon build-anki/icon.icn -banner build-anki/banner.bnr \
 		-DAPP_ROMFS=romfs -DAPP_UNIQUE_ID=$(APP_UNIQUE_ID) \
 		-major $(word 1,$(subst ., ,$(VERSION))) -minor $(word 2,$(subst ., ,$(VERSION))) -micro $(word 3,$(subst ., ,$(VERSION)))
+	@python3 ../tools/cia_version.py clamshell.cia $(VERSION) >/dev/null  # makerom 0.19.0 drops -minor/-micro
 	@echo built clamshell.cia
 
 $(BUILD)/source/%.cpp.o: source/%.cpp

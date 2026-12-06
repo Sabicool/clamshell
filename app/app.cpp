@@ -47,6 +47,8 @@ void Settings::load(const std::string& path) {
     scratchpad = j.value("scratchpad", scratchpad);
     auto_sync = std::clamp(j.value("auto_sync", auto_sync), 0, 3);
     ring_button = j.value("ring_button", ring_button);
+    animations = j.value("animations", animations);
+    sounds = j.value("sounds", sounds);
     check_updates = j.value("check_updates", check_updates);
     update_checked_day = j.value("update_checked_day", update_checked_day);
     if (j.contains("buttons") && j["buttons"].is_object())
@@ -64,7 +66,8 @@ void Settings::save(const std::string& path) const {
               {"text_zoom", text_zoom}, {"night", night}, {"auto_media", auto_media},
               {"reveal_hidden", reveal_hidden}, {"tz_auto", tz_auto}, {"run_scripts", run_scripts},
               {"scratchpad", scratchpad}, {"auto_sync", auto_sync}, {"ring_button", ring_button},
-              {"check_updates", check_updates}, {"update_checked_day", update_checked_day}};
+              {"check_updates", check_updates}, {"update_checked_day", update_checked_day},
+              {"animations", animations}, {"sounds", sounds}};
     if (minutes_west) j["minutes_west"] = *minutes_west;
     j["buttons"] = buttons;
     j["note_type_buttons"] = nt_buttons;
@@ -204,6 +207,7 @@ void App::init() {
     settings_path_ = dir + "/settings.json";
     mkdir(media_dir_.c_str(), 0755);
     settings_.load(settings_path_);
+    if (settings_.sounds) sounds_ready_ = pf_.start_sounds();
     std::string err;
     if (!fonts_.load(pf_.fonts_dir(), err)) {
         // Nothing can be drawn without fonts; keep going so the platform can show a console error.
@@ -306,7 +310,13 @@ bool App::debug_select(const std::string& needle) {
 
 bool App::frame(const Input& in) {
     if (quit_) return false;  // closing to start an installed update
+    const Mode before = mode_;
+    sfx_played_ = false;
+    if (in.down || in.touch_down) press_mode_ = mode_;
+    update_press(in);
+    if (animating_) dirty = true;
     if (in.down || in.touch_down || in.scroll || in.scroll_x) dirty = true;
+    if (flash_rating_ && mode_ != Mode::Review) flash_rating_ = 0;  // left mid-fade: don't redraw forever
     if (flash_rating_) dirty = true;  // fading out (draw_rating_flash ends it)
     if (startup_sync_due_ && mode_ == Mode::Decks) {
         startup_sync_due_ = false;
@@ -399,14 +409,141 @@ bool App::frame(const Input& in) {
             else if (in.down & K_B) mode_ = download_requested_ ? Mode::Settings : Mode::Decks;
             break;
     }
+    // the menus' sounds (studying has its own, in show_answer and answer)
+    if (before != Mode::Review && !sfx_played_) {
+        if (mode_ != before && mode_ != Mode::Review && (in.down & K_B)) sfx(Sfx::Back);
+        else if (mode_ != before) sfx(Sfx::Select);
+        else if (in.down & (K_UP | K_DOWN | K_L | K_R)) sfx(Sfx::Move);
+        else if (in.down & (K_LEFT | K_RIGHT | K_A)) sfx(Sfx::Toggle);
+    }
     if (dirty) draw();
+    else if (trans_old_top_) compose_transition();
     return true;
+}
+
+// ---------------------------------------------------------------- animations and sounds
+
+void App::sfx(Sfx s) {
+    sfx_played_ = true;
+    if (settings_.sounds && sounds_ready_) pf_.play(s);
+}
+
+// Eases g towards target (in pixels) over about a tenth of a second; further
+// than `jump` away (a wrap from the last row to the first), it goes straight there.
+float App::glide(Glide& g, float target, float jump) {
+    int64_t now = pf_.local_clock_ms();
+    if (!settings_.animations || std::fabs(target - g.y) > jump) {
+        g.y = target;
+        g.ms = now;
+        return target;
+    }
+    // at rest until now: start from one frame's step, however long it rested
+    float dt = g.y == target ? 0.0f : (float)std::clamp<int64_t>(now - g.ms, 0, 50);
+    g.ms = now;
+    g.y += (target - g.y) * (1 - std::exp(-dt / 35.0f));
+    if (std::fabs(target - g.y) < 0.6f) g.y = target;
+    else animating_ = true;
+    return g.y;
+}
+
+// Buttons sink while the stylus or their key holds them down. Only the
+// pressed button is redrawn, and only when that changes.
+void App::update_press(const Input& in) {
+    ui::Press p;
+    // not under the ring, the touch menu or the magnifier, which cover the buttons
+    p.on = settings_.animations && press_mode_ == mode_ &&
+           !(mode_ == Mode::Review && (ring_open_ || ring_pending_ || menu_open_ || zoom_open_));
+    p.touching = in.touching;
+    p.tx = in.tx;
+    p.ty = in.ty;
+    static const std::pair<uint32_t, const char*> names[] = {
+        {K_A, "A"}, {K_B, "B"}, {K_X, "X"}, {K_Y, "Y"}, {K_L, "L"}, {K_R, "R"},
+        {K_ZL, "ZL"}, {K_ZR, "ZR"}, {K_SELECT, "SEL"}, {K_START, "START"}};
+    for (auto& [k, n] : names)
+        if (in.held & k) p.hints.push_back(n);
+    ui::set_press(p);
+    ui::Button began;
+    if (ui::update_pressed(bottom, fonts_, &began)) {
+        draws++;
+        if (!began.label.empty() && mode_ != Mode::Review && in.touch_down)
+            sfx(began.hint == "B" || began.label == "Back" || began.label == "Not now" ? Sfx::Back : Sfx::Select);
+    }
+}
+
+static bool has_transitions(Mode m) { return m != Mode::Review; }
+static int depth(Mode m) {
+    switch (m) {
+        case Mode::Decks: case Mode::Setup: return 0;
+        case Mode::Buttons: case Mode::Optimise: return 2;
+        default: return 1;
+    }
+}
+
+// A dip between screens: the old ones fade to the background, then the new
+// ones fade in while sliding a little from the side they lie in (deeper
+// screens from the right), over TRANS_MS. Text never overlaps text.
+static const int TRANS_MS = 240;
+static const float TRANS_OUT = 0.35f;  // the part of it spent fading out
+
+// out = from * (256 - a) + to * a, with `to` read `shift` pixels to the left
+// (to == nullptr: the colour `bg`)
+static void blend_rows(uint32_t* out, const uint32_t* from_px, const uint32_t* to_px, uint32_t bg, int w, int h,
+                       int shift, uint32_t a) {
+    for (int y = 0; y < h; y++) {
+        const uint32_t* o = from_px ? from_px + (size_t)y * w : nullptr;
+        const uint32_t* n = to_px ? to_px + (size_t)y * w : nullptr;
+        uint32_t* d = out + (size_t)y * w;
+        for (int x = 0; x < w; x++) {
+            int sx = std::clamp(x - shift, 0, w - 1);
+            uint32_t p = o ? o[x] : bg, q = n ? n[sx] : bg;
+            uint32_t rb = (((p & 0xFF00FF) * (256 - a) + (q & 0xFF00FF) * a) >> 8) & 0xFF00FF;
+            uint32_t g = (((p & 0xFF00) * (256 - a) + (q & 0xFF00) * a) >> 8) & 0xFF00;
+            d[x] = 0xFF000000u | rb | g;
+        }
+    }
+}
+
+void App::compose_transition() {
+    float k = (pf_.local_clock_ms() - trans_ms_) / (float)TRANS_MS;
+    if (k >= 1 || k < 0) {
+        top = *trans_new_top_;
+        bottom = *trans_new_bottom_;
+        end_transition();
+        // how smooth it was on this console (TRANS_MS at 60 fps would be ~14 frames)
+        note("transition: " + std::to_string(trans_frames_) + " frames");
+        draws++;
+        return;
+    }
+    trans_frames_++;
+    uint32_t bg = theme(settings_.night).bg;
+    if (k < TRANS_OUT) {
+        float f = k / TRANS_OUT;
+        uint32_t a = (uint32_t)std::lround(f * f * 256);  // ease in
+        blend_rows(top.data(), trans_old_top_->data(), nullptr, bg, 400, 240, 0, a);
+        blend_rows(bottom.data(), trans_old_bottom_->data(), nullptr, bg, 320, 240, 0, a);
+    } else {
+        float f = (k - TRANS_OUT) / (1 - TRANS_OUT);
+        float e = 1 - (1 - f) * (1 - f) * (1 - f);  // ease out
+        uint32_t a = (uint32_t)std::lround(e * 256);
+        int shift = (int)std::lround(trans_dir_ * 14 * (1 - e));
+        blend_rows(top.data(), nullptr, trans_new_top_->data(), bg, 400, 240, shift, a);
+        blend_rows(bottom.data(), nullptr, trans_new_bottom_->data(), bg, 320, 240, shift, a);
+    }
+    draws++;
+}
+
+void App::end_transition() {
+    trans_old_top_.reset();
+    trans_old_bottom_.reset();
+    trans_new_top_.reset();
+    trans_new_bottom_.reset();
 }
 
 // A sync/network error: the plain version on screen, the original in log.txt
 void App::show_error(const std::string& title, const std::string& raw, Mode ret) {
     std::string plain = plain_error(raw, settings_.endpoint);
     if (plain != raw) log_line(title + " (details)", raw);
+    sfx(Sfx::Error);
     show_message(title, plain, ret);
 }
 
@@ -433,6 +570,8 @@ void App::show_message(const std::string& title, const std::string& body, Mode r
 }
 
 void App::progress(const std::string& title, const std::string& detail) {
+    end_transition();
+    ui::begin_buttons();  // none on this screen to press
     const Theme& t = theme(settings_.night);
     top.resize(400, 240, t.bg);
     bottom.resize(320, 240, t.bg);
@@ -735,6 +874,7 @@ void App::sync_flow(bool automatic) {
                 }
             }
             status_.clear();  // the deck screen's sync line says when and what's left
+            sfx(Sfx::Synced);
             if (!r.message.empty()) show_message("Message from the sync server", r.message, Mode::Decks);
             else mode_ = Mode::Decks;
             build_rows();
@@ -890,11 +1030,17 @@ void App::draw_decks() {
     text(top, fonts_, 256, 28, "New", 11, t.new_c, FACE_SANS_BOLD);
     text(top, fonts_, 296, 28, "Learn", 11, t.learn_c, FACE_SANS_BOLD);
     text(top, fonts_, 338, 28, "Due", 11, t.review_c, FACE_SANS_BOLD);
+    // the highlight glides to the chosen row; a row's text is white while it's over it
+    float hl = 42 + glide(deck_glide_, (float)sel_ * row_h, row_h * visible) - list_scroll_ * row_h;
+    if (!rows_.empty()) {
+        top.push_clip({0, 42, 400, row_h * visible});
+        top.fill_round_rect(14, (int)std::lround(hl), 372, row_h - 1, 6, t.accent);  // 14 px margins
+        top.pop_clip();
+    }
     for (int i = 0; i < visible && list_scroll_ + i < (int)rows_.size(); i++) {
         const DeckRow& r = rows_[list_scroll_ + i];
         int y = 42 + i * row_h;
-        bool selected = list_scroll_ + i == sel_;
-        if (selected) top.fill_round_rect(14, y, 372, row_h - 1, 6, t.accent);  // 14 px margins
+        bool selected = std::fabs(y - hl) < row_h / 2.0f;
         uint32_t tc = selected ? t.accent_text : t.text;
         int x = 22 + r.depth * 12;
         if (r.has_children) text(top, fonts_, (float)x, (float)y + 3, r.collapsed ? "▸" : "▾", 13, selected ? tc : t.dim);
@@ -1149,11 +1295,14 @@ void App::draw_deck_menu() {
     top.resize(400, 240, t.bg);
     draw_header(top, fit(fonts_, deck_menu_name_, 15, 360), "");
     const int visible = 9;
+    float hl = 29 + glide(menu_glide_, deck_menu_sel_ * 23.0f, 23 * visible) - deck_menu_scroll_ * 23;
+    top.push_clip({0, 29, 400, 23 * visible});
+    top.fill_round_rect(10, (int)std::lround(hl), 380, 22, 6, t.accent);
+    top.pop_clip();
     for (int i = 0; i < visible && deck_menu_scroll_ + i < (int)deck_menu_.size(); i++) {
         const MenuItem& it = deck_menu_[deck_menu_scroll_ + i];
         int y = 29 + i * 23;
-        bool sel = deck_menu_scroll_ + i == deck_menu_sel_;
-        if (sel) top.fill_round_rect(10, y, 380, 22, 6, t.accent);
+        bool sel = std::fabs(y - hl) < 11.5f;
         uint32_t tc = sel ? t.accent_text : t.text;
         text(top, fonts_, 20, (float)y + 3, it.label, 14, tc);
         std::string v = menu_value_text(it);
@@ -1399,6 +1548,8 @@ void App::present_card(const std::string& err) {
             return;
         }
         mode_ = Mode::Done;
+        done_ms_ = pf_.local_clock_ms();
+        sfx(Sfx::Finish);
         dirty = true;
         return;
     }
@@ -1627,6 +1778,7 @@ void App::show_answer() {
     }
     pending_reveal_ = false;
     STEP_MARK();
+    if (!answer_shown_) sfx(Sfx::Flip);
     answer_shown_ = true;
     auto a = std::move(ahead_);
     if (a && (a->failed || !a->done)) a.reset();
@@ -1673,6 +1825,7 @@ void App::answer(Rating r) {
     uint32_t millis = (uint32_t)std::max<int64_t>(0, pf_.local_clock_ms() - shown_at_ms_);
     flash_rating_ = (int)r;
     flash_ms_ = pf_.local_clock_ms();
+    sfx(r == Rating::Again ? Sfx::Again : r == Rating::Hard ? Sfx::Hard : r == Rating::Good ? Sfx::Good : Sfx::Easy);
     // The previous answer is still saving, or the next card is still being
     // prepared: note the rating (and its time) and act on it when ready, so the
     // main loop never stops (see frame).
@@ -2213,10 +2366,13 @@ void App::draw_buttons() {
     const int visible = 7, row_h = 28;
     if (btn_sel_ < btn_scroll_) btn_scroll_ = btn_sel_;
     if (btn_sel_ >= btn_scroll_ + visible) btn_scroll_ = btn_sel_ - visible + 1;
+    float hl = 34 + glide(btn_glide_, (float)btn_sel_ * row_h, row_h * visible) - btn_scroll_ * row_h;
+    top.push_clip({0, 34, 400, row_h * visible});
+    top.fill_round_rect(14, (int)std::lround(hl), 372, 26, 6, t.accent);
+    top.pop_clip();
     for (int r = btn_scroll_; r < rows && r < btn_scroll_ + visible; r++) {
         int y = 34 + (r - btn_scroll_) * row_h;
-        bool sel = r == btn_sel_;
-        if (sel) top.fill_round_rect(14, y, 372, 26, 6, t.accent);
+        bool sel = std::fabs(y - hl) < row_h / 2.0f;
         uint32_t tc = sel ? t.accent_text : t.text;
         if (!btn_mid_ && r == 0) {
             int p = current_preset();
@@ -2725,10 +2881,53 @@ void App::draw_review() {
     for (auto& b : review_buttons()) button(bottom, fonts_, b, settings_.night);
 }
 
+// Confetti for a finished deck: pieces thrown up from behind the title that
+// tumble (drawn narrower as they turn edge-on) and fall, gone by CONFETTI_MS.
+static const int CONFETTI_MS = 1800;
+
+static void draw_confetti(Canvas& c, const Theme& t, float ms) {
+    const uint32_t cols[] = {t.again, t.learn_c, t.good, t.easy, t.new_c, rgba(0xf2, 0xc1, 0x2e), rgba(0xe8, 0x6a, 0xd0)};
+    float s = ms / 1000.0f;
+    float fade = std::clamp((CONFETTI_MS - ms) / 500.0f, 0.0f, 1.0f);
+    uint32_t seed = 12345;
+    auto rnd = [&] {
+        seed = seed * 1103515245u + 12345u;
+        return ((seed >> 8) & 0xFFFF) / 65535.0f;
+    };
+    for (int i = 0; i < 44; i++) {
+        float ang = -3.1415927f / 2 + (rnd() - 0.5f) * 2.4f;  // mostly upwards
+        float speed = 170 + rnd() * 220;
+        float vx = std::cos(ang) * speed, vy = std::sin(ang) * speed;
+        float delay = rnd() * 0.12f;
+        float spin = 6 + rnd() * 10, phase = rnd() * 6.28f;
+        uint32_t col = cols[i % 7];
+        float tt = s - delay;
+        if (tt < 0) continue;
+        // air slows them; gravity takes over
+        float drag = 1.6f;
+        float k = (1 - std::exp(-drag * tt)) / drag;
+        float x = 200 + vx * k, y = 86 + vy * k + 0.5f * 230 * tt * tt;
+        float w = 8 * std::fabs(std::cos(spin * tt + phase)) + 1, h = 5;
+        uint8_t alpha = (uint8_t)(255 * fade);
+        c.fill_rect((int)std::lround(x - w / 2), (int)std::lround(y - h / 2), (int)std::lround(w), (int)h,
+                    (col & 0x00FFFFFF) | ((uint32_t)alpha << 24));
+    }
+}
+
 void App::draw_done() {
     const Theme& t = theme(settings_.night);
     top.resize(400, 240, t.bg);
-    text_centered(top, fonts_, {0, 70, 400, 34}, "Congratulations!", 24, t.text, FACE_SANS_BOLD);
+    float age = (float)(pf_.local_clock_ms() - done_ms_);
+    bool party = settings_.animations && age >= 0 && age < CONFETTI_MS;
+    // the title pops in
+    float title_px = 24;
+    if (party && age < 320) {
+        float k = age / 320.0f;
+        title_px = 24 * (0.6f + 0.4f * k + 0.18f * std::sin(k * 3.1415927f));
+    }
+    if (party) draw_confetti(top, t, age);
+    text_centered(top, fonts_, {0, 70, 400, 34}, "Congratulations!", title_px, t.text, FACE_SANS_BOLD);
+    if (party) animating_ = true;
     std::string msg = "You have finished this deck for now.";
     if (reviewed_) msg += " " + std::to_string(reviewed_) + " cards studied this session.";
     paragraph(top, fonts_, 40, 115, 320, msg, 15, t.dim);
@@ -2739,11 +2938,13 @@ void App::draw_done() {
 
 // ---------------------------------------------------------------- settings
 
-static const char* SETTING_NAMES[] = {"Text size",          "Night mode",        "Time zone",
+static const char* SETTING_NAMES[] = {"Text size",          "Night mode",        "Animations",        "Sounds",
+                                      "Time zone",
                                       "Download images automatically", "Sync automatically", "Run card scripts",
                                       "Buttons", "Sign in again", "Replace this 3DS copy with the server's",
                                       "Check for updates", "About"};
-static const int SETTING_COUNT = 11;
+static const int SETTING_COUNT = 13;
+static const int SETTING_VISIBLE = 11;
 
 void App::on_settings(const Input& in) {
     if (in.down & K_DOWN) setting_sel_ = (setting_sel_ + 1) % SETTING_COUNT;
@@ -2768,41 +2969,55 @@ void App::on_settings(const Input& in) {
             if (delta || activate) settings_.night = !settings_.night;
             break;
         case 2:
+            if (delta || activate) {
+                settings_.animations = !settings_.animations;
+                end_transition();
+            }
+            break;
+        case 3:
+            if (delta || activate) {
+                settings_.sounds = !settings_.sounds;
+                if (settings_.sounds && !sounds_ready_) sounds_ready_ = pf_.start_sounds();
+                if (settings_.sounds) sfx(Sfx::Toggle);
+                else sfx_played_ = true;  // and no click for turning them off
+            }
+            break;
+        case 4:
             if (delta) {
                 settings_.minutes_west = settings_.minutes_west.value_or(0) - delta * 30;
                 settings_.tz_auto = false;
             }
             if (activate) settings_.tz_auto = true;
             break;
-        case 3:
+        case 5:
             if (delta || activate) settings_.auto_media = !settings_.auto_media;
             break;
-        case 4:
+        case 6:
             if (delta) settings_.auto_sync = (settings_.auto_sync + delta + 4) % 4;
             break;
-        case 5:
+        case 7:
             if (delta || activate) settings_.run_scripts = !settings_.run_scripts;
             break;
-        case 6:
+        case 8:
             if (activate || delta) open_buttons(0, Mode::Settings);
             break;
-        case 7:
+        case 9:
             if (activate) {
                 mode_ = Mode::Setup;  // choose AnkiWeb or your own server; B comes back
                 dirty = true;
             }
             break;
-        case 8:
+        case 10:
             if (activate) {
                 if (settings_.hkey.empty()) show_message("Not signed in", "Sign in first.", Mode::Settings);
                 else confirm_download(true);
             }
             break;
-        case 9:
+        case 11:
             if (delta) settings_.check_updates = !settings_.check_updates;
             else if (activate) update_flow(false);
             break;
-        case 10:
+        case 12:
             if (activate)
                 show_message("About " APP_NAME,
                              std::string("Version " ANKI3DS_VERSION_LABEL ". ") +
@@ -2826,36 +3041,43 @@ void App::on_settings(const Input& in) {
                              Mode::Settings);
             break;
     }
-    if (delta) settings_.save(settings_path_);
+    if (delta || (activate && setting_sel_ <= 3)) settings_.save(settings_path_);
 }
 
 void App::draw_settings() {
     const Theme& t = theme(settings_.night);
     top.resize(400, 240, t.bg);
     draw_header(top, "Settings", settings_.username);
-    for (int i = 0; i < SETTING_COUNT; i++) {
-        int y = 26 + i * 19;
-        bool sel = i == setting_sel_;
-        if (sel) top.fill_round_rect(4, y, 392, 19, 6, t.accent);
+    if (setting_sel_ < setting_scroll_) setting_scroll_ = setting_sel_;
+    if (setting_sel_ >= setting_scroll_ + SETTING_VISIBLE) setting_scroll_ = setting_sel_ - SETTING_VISIBLE + 1;
+    float hl = 26 + glide(setting_glide_, setting_sel_ * 19.0f, 19 * SETTING_VISIBLE) - setting_scroll_ * 19;
+    top.push_clip({0, 26, 400, 19 * SETTING_VISIBLE});
+    top.fill_round_rect(4, (int)std::lround(hl), 392, 19, 6, t.accent);
+    top.pop_clip();
+    for (int i = setting_scroll_; i < SETTING_COUNT && i < setting_scroll_ + SETTING_VISIBLE; i++) {
+        int y = 26 + (i - setting_scroll_) * 19;
+        bool sel = std::fabs(y - hl) < 9.5f;
         uint32_t tc = sel ? t.accent_text : t.text;
         text(top, fonts_, 14, (float)y + 2, SETTING_NAMES[i], 14, tc);
         std::string value;
         switch (i) {
             case 0: value = "‹ " + std::to_string((int)std::lround(settings_.text_zoom * 100)) + "% ›"; break;
             case 1: value = settings_.night ? "On" : "Off"; break;
-            case 2:
+            case 2: value = settings_.animations ? "On" : "Off"; break;
+            case 3: value = !settings_.sounds ? "Off" : sounds_ready_ ? "On" : "On (no sound)"; break;
+            case 4:
                 value = "‹ " + fmt_offset(settings_.minutes_west.value_or(0)) + (settings_.tz_auto ? " (auto)" : "") + " ›";
                 break;
-            case 3: value = settings_.auto_media ? "On" : "Off"; break;
-            case 4: {
+            case 5: value = settings_.auto_media ? "On" : "Off"; break;
+            case 6: {
                 static const char* names[] = {"Off", "When opened", "After studying", "Both"};
                 value = std::string("‹ ") + names[settings_.auto_sync & 3] + " ›";
                 break;
             }
-            case 5: value = settings_.run_scripts ? "On" : "Off"; break;
-            case 6: value = "›"; break;
-            case 7: value = settings_.hkey.empty() ? "Not signed in" : "Signed in"; break;
-            case 9: value = std::string("‹ ") + (settings_.check_updates ? "Daily" : "Off") + " ›"; break;
+            case 7: value = settings_.run_scripts ? "On" : "Off"; break;
+            case 8: value = "›"; break;
+            case 9: value = settings_.hkey.empty() ? "Not signed in" : "Signed in"; break;
+            case 11: value = std::string("‹ ") + (settings_.check_updates ? "Daily" : "Off") + " ›"; break;
             default: break;
         }
         if (!value.empty()) text(top, fonts_, 386 - text_w(fonts_, value, 14), (float)y + 2, value, 14, tc);
@@ -2866,30 +3088,42 @@ void App::draw_settings() {
         case 0: help = "Cards are styled for big screens. Shrink or enlarge card text with ◀ ▶."; break;
         case 1: help = "Dark background for cards and menus."; break;
         case 2:
+            help = "Screens slide and fade into each other, buttons sink when pressed, the highlight glides "
+                   "between rows, and confetti for a finished deck. Cards themselves are never animated, so "
+                   "studying is just as quick either way.";
+            break;
+        case 3:
+            help = sounds_ready_ || !settings_.sounds
+                       ? "Soft clicks in the menus, a chime for each rating and for a finished deck. The 3DS's "
+                         "volume slider sets how loud."
+                       : "This 3DS can't play sounds yet: it needs its sound firmware copied to the SD card "
+                         "(sdmc:/3ds/dspfirm.cdc). Run the DSP1 app once, then restart Clamshell.";
+            break;
+        case 4:
             help = "The 3DS clock has no time zone. 'Auto' uses the offset desktop Anki last recorded, so daylight "
                    "saving follows your other devices after a sync. Use ◀ ▶ to set it by hand, A to go back to auto. "
                    "The server refuses syncs if clocks disagree by more than 5 minutes.";
             break;
-        case 3: help = "When you open a deck, fetch any of its images that aren't on the SD card yet."; break;
-        case 4:
+        case 5: help = "When you open a deck, fetch any of its images that aren't on the SD card yet."; break;
+        case 6:
             help = "Sync when Clamshell opens, after you finish studying a deck, both, or only when you press X. "
                    "If it can't connect (for example away from home), it says so on the deck list and you can "
                    "keep studying.";
             break;
-        case 5:
+        case 7:
             help = "Runs the JavaScript in card templates (for example Malleus one-by-one clozes: press ▶ to reveal "
                    "the next line, ◀ to hide it). Turn off if a deck's cards misbehave.";
             break;
-        case 6:
+        case 8:
             help = "Choose what L, R, ZL, ZR and ◀ ▶ do while reviewing: page, extra sections, undo, flags, or a "
                    "keyboard key for decks with their own shortcuts. Press A to open.";
             break;
-        case 7: help = "Sign in again or switch between AnkiWeb and your own server. Now: " + settings_.endpoint; break;
-        case 8:
+        case 9: help = "Sign in again or switch between AnkiWeb and your own server. Now: " + settings_.endpoint; break;
+        case 10:
             help = "Downloads the whole collection from the sync server again. Reviews on this 3DS that haven't "
                    "been synced will be lost.";
             break;
-        case 9:
+        case 11:
             help = pf_.update_asset().empty()
                        ? "This copy can't update itself: get new versions from github.com/" CLAMSHELL_REPO "/releases."
                        : "Once a day, when Clamshell opens, look on GitHub for a newer version and offer to install it. "
@@ -2899,6 +3133,11 @@ void App::draw_settings() {
     }
     paragraph(bottom, fonts_, 12, 12, 296, help, 14, t.text);
     text(bottom, fonts_, 12, 214, "A: select   ◀ ▶: change   B: back", 12, t.dim);
+    {
+        int bar_h = 19 * SETTING_VISIBLE * SETTING_VISIBLE / SETTING_COUNT;
+        int bar_y = 26 + (19 * SETTING_VISIBLE - bar_h) * setting_scroll_ / (SETTING_COUNT - SETTING_VISIBLE);
+        top.fill_round_rect(397, bar_y, 2, bar_h, 1, t.border);
+    }
 }
 
 // ---------------------------------------------------------------- message
@@ -2998,6 +3237,23 @@ void App::draw_rating_flash() {
 void App::draw() {
     dirty = false;
     draws++;
+    animating_ = false;
+    // a new screen: keep the old one to fade from
+    if (settings_.animations && drawn_any_ && drawn_mode_ != mode_ && has_transitions(drawn_mode_) &&
+        has_transitions(mode_)) {
+        trans_old_top_ = std::make_unique<Canvas>(top);
+        trans_old_bottom_ = std::make_unique<Canvas>(bottom);
+        trans_ms_ = pf_.local_clock_ms();
+        trans_frames_ = 0;
+        trans_dir_ = depth(mode_) >= depth(drawn_mode_) ? 1 : -1;
+    } else if (drawn_mode_ != mode_) {
+        end_transition();
+    }
+    drawn_mode_ = mode_;
+    drawn_any_ = true;
+    // a press that changed the screen isn't a press on the new one
+    if (press_mode_ != mode_) ui::set_press({});
+    ui::begin_buttons();
     switch (mode_) {
         case Mode::Setup: draw_setup(); break;
         case Mode::Decks: draw_decks(); break;
@@ -3039,6 +3295,16 @@ void App::draw() {
             button(bottom, fonts_, {{20, 125, 280, 40}, "Not now", "", "B", t.hard}, settings_.night);
             break;
         }
+    }
+    if (trans_old_top_) {
+        if (!trans_new_top_) {
+            trans_new_top_ = std::make_unique<Canvas>(top);
+            trans_new_bottom_ = std::make_unique<Canvas>(bottom);
+        } else {
+            *trans_new_top_ = top;
+            *trans_new_bottom_ = bottom;
+        }
+        compose_transition();
     }
 }
 

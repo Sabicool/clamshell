@@ -30,6 +30,11 @@ AccessControlInfo:
   # Old 3DS: 64 MB. New 3DS: the larger 124 MB mode (a .3dsx gets what the Homebrew Launcher leaves)
   SystemMode                    : 64MB
   SystemModeExt                 : 124MB
+  # the DSP's shared memory, which the sound service (ndsp) writes to; without
+  # it, starting the sounds crashes the CIA (the Homebrew Launcher maps it for 3dsx)
+  IORegisterMapping:
+    - 1ff50000-1ff57fff
+    - 1ff70000-1ff77fff
   IdealProcessor                : 0
   AffinityMask                  : 3  # cores 0 and 1: the workers use core 1 (APT_SetAppCpuTimeLimit)
   Priority                      : 16

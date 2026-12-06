@@ -35,7 +35,24 @@ struct Button {
     std::string hint;    // e.g. "A"
     uint32_t color = 0;  // 0 = theme accent
 };
+// Drawn raised, like the 3DS's own menu buttons; sunk in while pressed (Press).
 void button(Canvas& c, FontLib& f, const Button& b, bool night);
 bool hit(const Rect& r, int x, int y);
+
+// What's held down this frame: a button under the stylus, or whose key (its
+// hint, "A", "SEL") is held, is drawn pressed. Set by the app before drawing.
+struct Press {
+    bool on = false;  // Settings → Animations
+    bool touching = false;
+    int tx = 0, ty = 0;
+    std::vector<std::string> hints;
+};
+void set_press(const Press& p);
+// Buttons drawn since begin_buttons() (one screen's), so that a press can
+// redraw just its button rather than the whole screen.
+void begin_buttons();
+// Redraws any drawn button whose pressed state changed; true if one did.
+// `began`, if given, is set to a copy of the button just pressed (if any).
+bool update_pressed(Canvas& c, FontLib& f, Button* began = nullptr);
 
 }  // namespace anki::ui

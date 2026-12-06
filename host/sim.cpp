@@ -6,7 +6,7 @@
 //   anki3ds-sim <data dir> <script file> <screenshot dir>
 //
 // Script lines:  key A | key DOWN | hold DOWN 10 | touch 160 120 | type some text |
-//                shot name | frames 5      (blank lines and # comments ignored)
+//                shot name | snap name (mid-animation) | frames 5   (blank lines and # comments ignored)
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -41,7 +41,10 @@ public:
         time_t t = time(nullptr);
         struct tm lt;
         localtime_r(&t, &lt);
-        return (int64_t)t * 1000 + (int64_t)lt.tm_gmtoff * 1000;
+        // to the millisecond, for animations
+        int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                         std::chrono::system_clock::now().time_since_epoch()).count() % 1000;
+        return (int64_t)t * 1000 + ms + (int64_t)lt.tm_gmtoff * 1000;
     }
     std::optional<int32_t> system_minutes_west() override {
         time_t t = time(nullptr);
@@ -174,10 +177,21 @@ int main(int argc, char** argv) {
         } else if (cmd == "shot") {
             std::string name;
             ss >> name;
+            // let animations finish (screen transitions, confetti) so shots are steady
+            for (int i = 0; i < 240 && app.animating(); i++) {
+                app.frame(idle);
+                std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            }
             app.dirty = true;
             app.frame(idle);
             save_shot(app, std::string(argv[3]) + "/" + name + ".png");
             fprintf(stderr, "[sim] shot %s\n", name.c_str());
+        } else if (cmd == "snap") {
+            // snap <name>: the screens as they are, mid-animation included
+            std::string name;
+            ss >> name;
+            save_shot(app, std::string(argv[3]) + "/" + name + ".png");
+            fprintf(stderr, "[sim] snap %s\n", name.c_str());
         } else if (cmd == "holdshot") {
             // holdshot <key> <frames> <stick x> <stick y> <name>: a screenshot while still holding, then let go
             std::string k, name;

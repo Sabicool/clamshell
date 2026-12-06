@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "buttons.h"
+#include "sfx.h"
 #include "updater.h"
 #include "collection.h"
 #include "engine.h"
@@ -69,6 +70,10 @@ public:
     // Asked after an update is installed: start the new version once the app
     // has closed. False if the user has to open it again themselves.
     virtual bool restart_after_exit() { return false; }
+    // Interface sounds (app/sfx.h). start_sounds gets them ready and says
+    // whether this console can play them; play does nothing until then.
+    virtual bool start_sounds() { return false; }
+    virtual void play(Sfx) {}
 };
 
 struct Settings {
@@ -87,6 +92,8 @@ struct Settings {
     std::string ring_button = "ZR";  // hold it to open the ring (tap: its usual action)
     ButtonMap buttons = default_buttons();         // for every note type
     std::map<std::string, ButtonMap> nt_buttons;   // note type id -> its own set
+    bool animations = true;       // screen transitions, pressed buttons, the gliding highlight, confetti
+    bool sounds = true;           // clicks and chimes (app/sfx.h)
     bool check_updates = true;    // look for a newer Clamshell once a day
     int64_t update_checked_day = 0;  // the day (local) it last looked
     void load(const std::string& path);
@@ -121,6 +128,8 @@ public:
     bool debug_select(const std::string& needle);
     // an update was installed and the platform will start it when the app closes
     bool restart_requested() const { return restart_requested_; }
+    // something is still moving on screen (for the test drivers' screenshots)
+    bool animating() const { return animating_ || trans_old_top_ != nullptr || flash_rating_ != 0; }
 
 private:
     Platform& pf_;
@@ -314,7 +323,33 @@ private:
     int reviewed_ = 0;
 
     // settings
-    int setting_sel_ = 0;
+    int setting_sel_ = 0, setting_scroll_ = 0;
+
+    // Animations and sounds (Settings). All of them are drawn in the time they
+    // take, not a number of frames, so a slow frame shortens them, never stalls.
+    bool sounds_ready_ = false;
+    bool sfx_played_ = false;  // this frame, so the menus' click doesn't follow a chime
+    void sfx(Sfx s);
+    bool animating_ = false;  // draw again next frame
+    // the highlight in a list glides to the chosen row
+    struct Glide {
+        float y = -1e9f;
+        int64_t ms = 0;
+    };
+    Glide deck_glide_, menu_glide_, btn_glide_, setting_glide_;
+    float glide(Glide& g, float target, float jump);
+    // a press: the button sinks while held (ui::Press)
+    Mode press_mode_ = Mode::Setup;  // the screen the press began on
+    void update_press(const Input& in);
+    // between screens: the old one fades out as the new one slides in
+    std::unique_ptr<Canvas> trans_old_top_, trans_old_bottom_, trans_new_top_, trans_new_bottom_;
+    int64_t trans_ms_ = 0;
+    int trans_dir_ = 1, trans_frames_ = 0;
+    Mode drawn_mode_ = Mode::Setup;
+    bool drawn_any_ = false;
+    void compose_transition();
+    void end_transition();
+    int64_t done_ms_ = 0;  // when the Congratulations screen appeared (its confetti)
 
     void open_collection();
     void configure_clock();

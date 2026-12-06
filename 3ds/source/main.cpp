@@ -197,8 +197,70 @@ void blit(const Canvas& c, gfxScreen_t screen) {
     }
 }
 
+// Interface sounds (app/sfx.h) through the DSP. Made once, in linear memory
+// the DSP can read; each plays on the next of four channels so quick presses
+// overlap rather than cut each other off. Needs sdmc:/3ds/dspfirm.cdc (DSP1).
+static bool g_ndsp_up = false;
+static struct SfxBuf { int16_t* data = nullptr; u32 n = 0; } g_sfx[(int)Sfx::Count];
+static ndspWaveBuf g_wave[4];
+static int g_next_chn = 0;
+static const int SFX_CHN0 = 8;  // channels 8..11
+
+static bool sounds_start() {
+    if (g_ndsp_up) return true;
+    if (R_FAILED(ndspInit())) return false;
+    g_ndsp_up = true;
+    ndspSetOutputMode(NDSP_OUTPUT_STEREO);
+    for (int i = 0; i < 4; i++) {
+        int ch = SFX_CHN0 + i;
+        ndspChnReset(ch);
+        ndspChnSetInterp(ch, NDSP_INTERP_LINEAR);
+        ndspChnSetRate(ch, SFX_RATE);
+        ndspChnSetFormat(ch, NDSP_FORMAT_MONO_PCM16);
+        float mix[12] = {0};
+        mix[0] = mix[1] = 1.0f;
+        ndspChnSetMix(ch, mix);
+    }
+    for (int i = 0; i < (int)Sfx::Count; i++) {
+        std::vector<int16_t> pcm = make_sfx((Sfx)i);
+        if (pcm.empty()) continue;
+        auto* buf = (int16_t*)linearAlloc(pcm.size() * sizeof(int16_t));
+        if (!buf) continue;
+        memcpy(buf, pcm.data(), pcm.size() * sizeof(int16_t));
+        DSP_FlushDataCache(buf, pcm.size() * sizeof(int16_t));
+        g_sfx[i] = {buf, (u32)pcm.size()};
+    }
+    return true;
+}
+
+static void sounds_play(Sfx s) {
+    if (!g_ndsp_up) return;
+    const SfxBuf& b = g_sfx[(int)s];
+    if (!b.data) return;
+    int i = g_next_chn;
+    g_next_chn = (g_next_chn + 1) % 4;
+    ndspChnWaveBufClear(SFX_CHN0 + i);
+    ndspWaveBuf& w = g_wave[i];
+    memset(&w, 0, sizeof w);
+    w.data_vaddr = b.data;
+    w.nsamples = b.n;
+    ndspChnWaveBufAdd(SFX_CHN0 + i, &w);
+}
+
+static void sounds_stop() {
+    if (!g_ndsp_up) return;
+    ndspExit();
+    g_ndsp_up = false;
+    for (auto& b : g_sfx) {
+        if (b.data) linearFree(b.data);
+        b = {};
+    }
+}
+
 class Platform3ds : public Platform {
 public:
+    bool start_sounds() override { return sounds_start(); }
+    void play(Sfx s) override { sounds_play(s); }
     std::string data_dir() override { return "sdmc:/3ds/" APP_ID; }
     std::string fonts_dir() override { return "romfs:/fonts"; }
 
@@ -619,6 +681,11 @@ int main() {
                 }
                 in.down = 0;
             }
+            // let animations finish (screen transitions, confetti) so shots are steady
+            for (int i = 0; i < 240 && app.animating(); i++) {
+                app.frame(in);
+                show();
+            }
             app.dirty = true;
             app.frame(in);
             show();
@@ -647,6 +714,7 @@ int main() {
     pf.net_down();
     acExit();
     psExit();
+    sounds_stop();
     romfsExit();
     gfxExit();
     return 0;
@@ -726,6 +794,7 @@ int main() {
     g_app = nullptr;
     aptUnhook(&apt_cookie);
     app_owner.reset();  // saves and closes the collection
+    sounds_stop();  // before a jump to the new version, too
 
     // An update was installed: start the new version as the app closes.
     if (g_restart_after_exit) {
@@ -738,6 +807,7 @@ int main() {
     pf.net_down();
     acExit();
     psExit();
+    sounds_stop();
     romfsExit();
     gfxExit();
     return 0;
