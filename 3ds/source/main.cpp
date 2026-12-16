@@ -49,6 +49,7 @@ void migrate_old_folder() {
 u32* g_soc_buffer = nullptr;
 bool g_soc_up = false;
 bool g_restart_after_exit = false;  // an update was installed: start it once the app has closed
+std::string g_pending_3dsx;         // a downloaded 3dsx to swap in once romfs has let go of this one
 
 #ifdef CLAMSHELL_ANKI
 extern "C" {
@@ -174,17 +175,28 @@ bool replace_3dsx(const std::string& path, const std::string& url, size_t size,
         return false;
     }
     progress(size, size);
+    // romfs keeps the running 3dsx open, so it can't be renamed yet: swap it as the app closes
+    g_pending_3dsx = path;
+    return true;
+}
+
+// Puts the downloaded 3dsx (path + ".new") in place of the old one. Only once
+// romfs is closed: until then the running 3dsx is open and can't be renamed.
+void swap_in_3dsx(const std::string& path) {
+    std::string tmp = path + ".new", old = path + ".old";
     remove(old.c_str());
     // FAT's rename won't replace a file: move the old one aside first
     struct stat st;
     bool had = stat(path.c_str(), &st) == 0;
     if ((had && rename(path.c_str(), old.c_str()) != 0) || rename(tmp.c_str(), path.c_str()) != 0) {
         if (had) rename(old.c_str(), path.c_str());
-        err = "Couldn't replace " + path + ".";
-        return false;
+        if (FILE* f = fopen("sdmc:/3ds/" APP_ID "/log.txt", "ab")) {
+            fprintf(f, "Update failed: couldn't replace %s with the download (%s).\n", path.c_str(), tmp.c_str());
+            fclose(f);
+        }
+        return;
     }
     remove(old.c_str());
-    return true;
 }
 #endif
 
@@ -422,7 +434,7 @@ public:
         if (!thread_) scan();  // no thread: read now
         LightLock_Lock(&lock_);
         Input in;
-        in.down = map(down_) | (map(repeat_) & (K_UP | K_DOWN));  // D-pad up/down repeat in menus
+        in.down = map(down_) | (map(repeat_) & (K_UP | K_DOWN | K_PAD_UP | K_PAD_DOWN));  // up/down repeat in menus
         in.held = map(held_);
         in.touching = (held_ & KEY_TOUCH) != 0;
         in.touch_down = touch_down_;
@@ -455,6 +467,10 @@ private:
         if (k & KEY_DRIGHT) m |= K_RIGHT;
         if (k & KEY_START) m |= K_START;
         if (k & KEY_SELECT) m |= K_SELECT;
+        if (k & (KEY_CPAD_UP | KEY_CSTICK_UP)) m |= K_PAD_UP;
+        if (k & (KEY_CPAD_DOWN | KEY_CSTICK_DOWN)) m |= K_PAD_DOWN;
+        if (k & (KEY_CPAD_LEFT | KEY_CSTICK_LEFT)) m |= K_PAD_LEFT;
+        if (k & (KEY_CPAD_RIGHT | KEY_CSTICK_RIGHT)) m |= K_PAD_RIGHT;
         return m;
     }
     static void entry(void* self) {
@@ -828,19 +844,19 @@ int main() {
     app_owner.reset();  // saves and closes the collection
     sounds_stop();  // before a jump to the new version, too
 
-    // An update was installed: start the new version as the app closes.
-    if (g_restart_after_exit) {
-        u64 id = 0;
-        static u8 param[0x300], hmac[0x20];
-        if (R_SUCCEEDED(APT_GetProgramID(&id)) && R_SUCCEEDED(APT_PrepareToDoApplicationJump(0, id, MEDIATYPE_SD)))
-            APT_DoApplicationJump(param, sizeof param, hmac);
-    }
+    // An update was installed: start the new version once everything has
+    // closed. libctru jumps in aptExit, after the services are shut down;
+    // jumping from here, with them still open, left a black screen.
+    if (g_restart_after_exit) aptSetChainloaderToSelf();
 
     pf.net_down();
     acExit();
     psExit();
     sounds_stop();
     romfsExit();
+#ifdef CLAMSHELL_ANKI
+    if (!g_pending_3dsx.empty()) swap_in_3dsx(g_pending_3dsx);
+#endif
     gfxExit();
     return 0;
 }

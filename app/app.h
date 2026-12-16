@@ -30,6 +30,8 @@ enum Key : uint32_t {
     K_A = 1 << 0, K_B = 1 << 1, K_X = 1 << 2, K_Y = 1 << 3, K_L = 1 << 4, K_R = 1 << 5,
     K_UP = 1 << 6, K_DOWN = 1 << 7, K_LEFT = 1 << 8, K_RIGHT = 1 << 9, K_START = 1 << 10, K_SELECT = 1 << 11,
     K_ZL = 1 << 12, K_ZR = 1 << 13,
+    // the circle pad or C-stick pushed one way: arrows in the menus, ignored while studying
+    K_PAD_UP = 1 << 14, K_PAD_DOWN = 1 << 15, K_PAD_LEFT = 1 << 16, K_PAD_RIGHT = 1 << 17,
 };
 
 struct Input {
@@ -115,7 +117,7 @@ public:
     void on_pause();
     void on_resume();
     // Runs one frame. Returns false when the user asks to quit.
-    bool frame(const Input& in);
+    bool frame(const Input& raw);
     Canvas top{400, 240}, bottom{320, 240};
     bool dirty = true;
     uint32_t draws = 0;  // goes up whenever top or bottom is redrawn: the platform copies them to the screens then

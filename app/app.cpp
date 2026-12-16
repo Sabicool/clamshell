@@ -314,7 +314,16 @@ bool App::debug_select(const std::string& needle) {
 
 // ---------------------------------------------------------------- frame
 
-bool App::frame(const Input& in) {
+bool App::frame(const Input& raw) {
+    // The menus take the circle pad and C-stick as the D-pad; studying uses them
+    // to scroll the card and for the rating ring, so drops the arrow presses.
+    Input in = raw;
+    const uint32_t PAD = K_PAD_UP | K_PAD_DOWN | K_PAD_LEFT | K_PAD_RIGHT;
+    for (uint32_t* k : {&in.down, &in.held}) {
+        uint32_t p = mode_ == Mode::Review ? 0 : *k;
+        *k = (*k & ~PAD) | ((p & K_PAD_UP) ? K_UP : 0) | ((p & K_PAD_DOWN) ? K_DOWN : 0) |
+             ((p & K_PAD_LEFT) ? K_LEFT : 0) | ((p & K_PAD_RIGHT) ? K_RIGHT : 0);
+    }
     if (quit_) return false;  // closing to start an installed update
     const Mode before = mode_;
     sfx_played_ = false;
@@ -799,7 +808,8 @@ void App::draw_update() {
         text_centered(top, fonts_, {0, 70, 400, 30}, name + " is installed", 20, t.text, FACE_SANS_BOLD);
         paragraph(top, fonts_, 40, 112, 320,
                   restarts ? "Press A to restart Clamshell into the new version."
-                           : "Press A to close Clamshell, then open it again from the Homebrew Launcher.",
+                           : "Press A to close Clamshell. The new version takes its place as it closes: then open it "
+                             "again from the Homebrew Launcher.",
                   15, t.dim);
         button(bottom, fonts_, {{20, 90, 280, 50}, restarts ? "Restart now" : "Close Clamshell", "", "A"},
                settings_.night);

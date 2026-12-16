@@ -107,7 +107,8 @@ int main(int argc, char** argv) {
     static const std::map<std::string, uint32_t> keys = {
         {"A", K_A},     {"B", K_B},         {"X", K_X},         {"Y", K_Y},          {"L", K_L},
         {"R", K_R},     {"UP", K_UP},       {"DOWN", K_DOWN},   {"LEFT", K_LEFT},    {"RIGHT", K_RIGHT},
-        {"START", K_START}, {"SELECT", K_SELECT}, {"ZL", K_ZL}, {"ZR", K_ZR}};
+        {"START", K_START}, {"SELECT", K_SELECT}, {"ZL", K_ZL}, {"ZR", K_ZR},
+        {"PAD_UP", K_PAD_UP}, {"PAD_DOWN", K_PAD_DOWN}, {"PAD_LEFT", K_PAD_LEFT}, {"PAD_RIGHT", K_PAD_RIGHT}};
     std::ifstream script(argv[2]);
     std::string line;
     while (std::getline(script, line)) {
