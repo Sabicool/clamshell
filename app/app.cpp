@@ -1143,9 +1143,23 @@ void App::refresh_sync_state() {
     if (engine_ && engine_->is_open()) sync_state_ = eng()->sync_state();
 }
 
+const Canvas* App::deck_scene() {
+    if (!season_) return nullptr;
+    std::string key = std::string(season_->name) + (settings_.night ? "/night" : "/day");
+    if (key != scene_key_) {
+        scene_key_ = key;
+        const Theme& t = theme(settings_.night);
+        scene_ = std::make_unique<Canvas>();
+        scene_->resize(400, 240, t.bg);
+        draw_scene(*scene_, season_, settings_.night, t.bg);
+    }
+    return scene_.get();
+}
+
 void App::draw_decks() {
     const Theme& t = theme(settings_.night);
-    top.resize(400, 240, t.bg);
+    if (const Canvas* scene = deck_scene()) top = *scene;
+    else top.resize(400, 240, t.bg);
     char clock[32];
     time_t now = (time_t)(pf_.local_clock_ms() / 1000);
     struct tm tmv;
@@ -3523,6 +3537,7 @@ void App::draw() {
         if (!fx_base_) fx_base_ = std::make_unique<Canvas>(top);
         else *fx_base_ = top;
         fx_.forget_patches();
+        fx_.set_backdrop(mode_ == Mode::Decks ? deck_scene() : nullptr);
         if (!trans_old_top_) fx_.draw(top, *fx_base_, theme(settings_.night).bg);
     } else {
         fx_base_.reset();

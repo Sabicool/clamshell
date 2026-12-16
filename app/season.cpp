@@ -9,11 +9,15 @@ namespace {
 
 const float PI = 3.1415927f;
 
+// While particles draw over a scene: what the background is at each pixel
+const Canvas* g_backdrop = nullptr;
+
 // Blends col (its alpha scaled by a, 0..255) onto c at x, y, but only where the
-// screen without particles (base) shows `only`: particles pass behind things.
+// screen without particles (base) shows `only`, or the scene behind the deck
+// list (g_backdrop): particles pass behind things.
 inline void plot(Canvas& c, const Canvas* base, uint32_t only, int x, int y, uint32_t col, int a) {
     if (x < 0 || y < 0 || x >= c.width() || y >= c.height() || a <= 0) return;
-    if (base && base->get(x, y) != only) return;
+    if (base && base->get(x, y) != (g_backdrop ? g_backdrop->get(x, y) : only)) return;
     a = a * (int)(col >> 24) / 255;
     uint32_t* d = c.data() + (size_t)y * c.width() + x;
     uint32_t p = *d;
@@ -195,6 +199,397 @@ void draw_icon(Canvas& c, Icon icon, int cx, int cy, bool night, uint8_t alpha) 
 }
 
 // ---------------------------------------------------------------- particles
+
+// ---------------------------------------------------------------- scenes
+
+namespace {
+
+const int SCENE_TOP = 25;  // under the header
+
+uint32_t mix(uint32_t a, uint32_t b, float k) {
+    k = std::clamp(k, 0.0f, 1.0f);
+    auto ch = [&](int s) {
+        float x = ((a >> s) & 0xFF) * (1 - k) + ((b >> s) & 0xFF) * k;
+        return (uint32_t)std::lround(x) << s;
+    };
+    return 0xFF000000u | ch(16) | ch(8) | ch(0);
+}
+
+// Solid painting for the scene (it's faded as a whole afterwards)
+void put(Canvas& c, int x, int y, uint32_t col, float a = 1) {
+    if (x < 0 || y < SCENE_TOP || x >= c.width() || y >= c.height() || a <= 0) return;
+    uint32_t& d = c.data()[(size_t)y * c.width() + x];
+    d = a >= 1 ? (col | 0xFF000000u) : mix(d, col, a);
+}
+
+void sky(Canvas& c, uint32_t top_col, uint32_t bottom_col, int to) {
+    for (int y = SCENE_TOP; y < to && y < c.height(); y++) {
+        uint32_t col = mix(top_col, bottom_col, (y - SCENE_TOP) / (float)std::max(1, to - SCENE_TOP));
+        for (int x = 0; x < c.width(); x++) put(c, x, y, col);
+    }
+}
+
+struct Wave {
+    float amp, period, phase;
+};
+template <class F>
+void ground(Canvas& c, F height, uint32_t col, uint32_t lower = 0) {
+    for (int x = 0; x < c.width(); x++) {
+        float h = height(x + 0.5f);
+        int y0 = (int)std::floor(h);
+        put(c, x, y0, col, 1 - (h - y0));
+        for (int y = y0 + 1; y < c.height(); y++)
+            put(c, x, y, lower ? mix(col, lower, (y - h) / std::max(1.0f, c.height() - h)) : col);
+    }
+}
+
+void blob(Canvas& c, float cx, float cy, float rx, float ry, uint32_t col, float a = 1) {
+    for (int y = (int)(cy - ry) - 1; y <= (int)(cy + ry) + 1; y++)
+        for (int x = (int)(cx - rx) - 1; x <= (int)(cx + rx) + 1; x++) {
+            float dx = (x + 0.5f - cx) / rx, dy = (y + 0.5f - cy) / ry;
+            float d = std::sqrt(dx * dx + dy * dy);
+            float edge = (1 - d) * std::min(rx, ry);  // pixels inside the rim
+            if (edge > 0) put(c, x, y, col, a * std::min(1.0f, edge + 0.5f));
+        }
+}
+
+void rect(Canvas& c, int x, int y, int w, int h, uint32_t col) {
+    for (int j = y; j < y + h; j++)
+        for (int i = x; i < x + w; i++) put(c, i, j, col);
+}
+
+void stroke(Canvas& c, float x0, float y0, float x1, float y1, float w, uint32_t col) {
+    int n = (int)std::ceil(std::max(std::fabs(x1 - x0), std::fabs(y1 - y0))) + 1;
+    for (int i = 0; i <= n; i++) {
+        float k = i / (float)n;
+        blob(c, x0 + (x1 - x0) * k, y0 + (y1 - y0) * k, w / 2, w / 2, col);
+    }
+}
+
+// A pine: stacked triangles on a short trunk, foot at x, y
+void pine(Canvas& c, float x, float y, float h, uint32_t col, uint32_t snow = 0) {
+    rect(c, (int)(x - 1), (int)(y - h * 0.12f), 3, (int)(h * 0.12f) + 1, col);
+    for (int tier = 0; tier < 3; tier++) {
+        float top = y - h + tier * h * 0.22f, bot = y - h * 0.1f - (2 - tier) * h * 0.2f;
+        float half = h * (0.22f + 0.07f * tier);
+        for (int yy = (int)top; yy <= (int)bot; yy++) {
+            float k = (yy - top) / std::max(1.0f, bot - top);
+            float w = half * k;
+            for (int xx = (int)std::floor(x - w); xx <= (int)std::ceil(x + w); xx++) {
+                float cov = std::min(1.0f, w + 0.5f - std::fabs(xx + 0.5f - x));
+                put(c, xx, yy, snow && k < 0.35f ? snow : col, cov);
+            }
+        }
+    }
+}
+
+// A broad-leaved tree: trunk and a few overlapping crowns
+void tree(Canvas& c, float x, float y, float h, uint32_t trunk, uint32_t leaf, uint32_t leaf2) {
+    stroke(c, x, y, x, y - h * 0.55f, std::max(2.0f, h * 0.08f), trunk);
+    float r = h * 0.28f;
+    blob(c, x - r * 0.7f, y - h * 0.6f, r, r * 0.85f, leaf);
+    blob(c, x + r * 0.7f, y - h * 0.62f, r * 0.95f, r * 0.8f, leaf);
+    blob(c, x, y - h * 0.8f, r * 1.05f, r * 0.9f, leaf2);
+}
+
+void bare_tree(Canvas& c, float x, float y, float h, uint32_t col) {
+    stroke(c, x, y, x + 2, y - h * 0.6f, 4, col);
+    stroke(c, x + 2, y - h * 0.6f, x - h * 0.35f, y - h * 0.95f, 2.5f, col);
+    stroke(c, x + 2, y - h * 0.6f, x + h * 0.3f, y - h, 2.5f, col);
+    stroke(c, x - h * 0.15f, y - h * 0.78f, x - h * 0.4f, y - h * 0.7f, 1.6f, col);
+    stroke(c, x + h * 0.17f, y - h * 0.8f, x + h * 0.42f, y - h * 0.78f, 1.6f, col);
+    stroke(c, x + 1, y - h * 0.4f, x + h * 0.25f, y - h * 0.5f, 2, col);
+}
+
+void sun(Canvas& c, float x, float y, float r, uint32_t col, uint32_t halo) {
+    blob(c, x, y, r * 2.2f, r * 2.2f, halo, 0.35f);
+    blob(c, x, y, r * 1.5f, r * 1.5f, halo, 0.45f);
+    blob(c, x, y, r, r, col);
+}
+
+void moon(Canvas& c, float x, float y, float r, uint32_t col, uint32_t sky_col) {
+    blob(c, x, y, r * 1.8f, r * 1.8f, col, 0.12f);
+    blob(c, x, y, r, r, col);
+    blob(c, x + r * 0.45f, y - r * 0.25f, r * 0.85f, r * 0.85f, sky_col);  // a crescent
+}
+
+// Stars in the top of a night sky (a fixed pattern, so redraws match)
+void stars(Canvas& c, uint32_t col, int bottom) {
+    uint32_t seed = 12345;
+    for (int i = 0; i < 40; i++) {
+        seed = seed * 1103515245u + 12345u;
+        int x = (seed >> 8) % c.width();
+        seed = seed * 1103515245u + 12345u;
+        int y = SCENE_TOP + (int)((seed >> 8) % std::max(1, bottom - SCENE_TOP));
+        put(c, x, y, col, i % 3 ? 0.35f : 0.7f);
+    }
+}
+
+// Santa's sleigh and four reindeer flying left, the sleigh's back at x, y
+void santa(Canvas& c, float x, float y, bool night) {
+    uint32_t deer = night ? rgba(0x6a, 0x50, 0x3e) : rgba(0x9a, 0x6e, 0x4c);
+    uint32_t antler = night ? rgba(0x8a, 0x76, 0x60) : rgba(0xc8, 0xa8, 0x80);
+    uint32_t red = night ? rgba(0xb0, 0x34, 0x30) : rgba(0xd2, 0x32, 0x2c);
+    uint32_t white = night ? rgba(0xd8, 0xdc, 0xe4) : rgba(0xff, 0xff, 0xff);
+    uint32_t gold = rgba(0xe2, 0xb2, 0x3a);
+    uint32_t skin = rgba(0xf0, 0xc8, 0xa8);
+    // the sleigh: a runner curling up at the front, and its red body
+    stroke(c, x - 30, y + 6, x, y + 6, 1.4f, gold);
+    stroke(c, x - 30, y + 6, x - 34, y + 1, 1.4f, gold);
+    rect(c, (int)x - 24, (int)y - 3, 23, 8, red);
+    blob(c, x - 25, y + 1, 5, 4, red);  // a rounded front
+    blob(c, x - 2, y - 4, 3.5f, 7, red);  // the high back
+    stroke(c, x - 28, y - 2, x - 1, y - 3, 1, gold);  // trim
+    // Santa: coat, beard, face and hat
+    blob(c, x - 11, y - 8, 5, 5, red);
+    blob(c, x - 15, y - 10, 2.5f, 3, white);
+    blob(c, x - 13, y - 14, 2.4f, 2.4f, skin);
+    stroke(c, x - 14, y - 16, x - 9, y - 21, 2.2f, red);
+    blob(c, x - 9, y - 21, 1.3f, 1.3f, white);
+    blob(c, x - 5, y - 9, 4, 4, rgba(0x7a, 0x54, 0x34));  // the sack
+    // the reindeer, in pairs of one, with the reins back to the sleigh
+    float hx = x - 34;
+    for (int i = 0; i < 4; i++) {
+        float bx = hx - 12 - i * 19, by = y - 6 - i * 3.5f;  // rising as they lead
+        float leg = (i % 2) ? 3 : -3;                        // galloping
+        blob(c, bx, by, 6, 3, deer);
+        stroke(c, bx - 5, by - 1, bx - 8, by - 6, 2, deer);  // neck
+        blob(c, bx - 9, by - 7, 2.6f, 2, deer);              // head
+        stroke(c, bx - 8, by - 9, bx - 6, by - 13, 1, antler);
+        stroke(c, bx - 7, by - 11, bx - 10, by - 13, 1, antler);
+        stroke(c, bx - 4, by + 2, bx - 7 - leg, by + 6, 1.2f, deer);
+        stroke(c, bx + 4, by + 2, bx + 6 + leg, by + 6, 1.2f, deer);
+        if (i == 3) blob(c, bx - 11.5f, by - 7, 1.4f, 1.4f, rgba(0xf0, 0x30, 0x30));  // Rudolph
+    }
+    stroke(c, hx, y - 2, hx - 12 - 3 * 19 - 6, y - 8 - 3 * 3.5f, 0.8f, gold);
+}
+
+}  // namespace
+
+void draw_scene(Canvas& c, const SeasonTheme* t, bool night, uint32_t bg) {
+    if (!t || t->fx == Fx::None) return;
+    std::string id = t->id;
+    const int W = c.width(), H = c.height();
+    auto at = [](std::initializer_list<Wave> w, float base) {
+        std::vector<Wave> v(w);
+        return [v, base](float x) {
+            float y = base;
+            for (auto& q : v) y += q.amp * std::sin(x * 2 * PI / q.period + q.phase);
+            return y;
+        };
+    };
+    float fade = night ? 0.5f : 0.42f;  // how much of the scene shows through
+    if (id == "spring") {
+        sky(c, night ? rgba(0x22, 0x26, 0x3a) : rgba(0xdd, 0xec, 0xf8), bg, 170);
+        if (night) stars(c, rgba(0xe8, 0xe8, 0xf4), 110);
+        ground(c, at({{9, 230, 0.4f}, {5, 97, 1.3f}}, 168), night ? rgba(0x2e, 0x40, 0x33) : rgba(0xb4, 0xd8, 0x9a));
+        tree(c, 330, 196, 70, night ? rgba(0x3a, 0x30, 0x2c) : rgba(0x8a, 0x66, 0x52),
+             night ? rgba(0x7a, 0x4a, 0x64) : rgba(0xf2, 0xb4, 0xcc), night ? rgba(0x8e, 0x58, 0x74) : rgba(0xf6, 0xc6, 0xd8));
+        tree(c, 372, 204, 48, night ? rgba(0x3a, 0x30, 0x2c) : rgba(0x8a, 0x66, 0x52),
+             night ? rgba(0x7a, 0x4a, 0x64) : rgba(0xee, 0xa6, 0xc2), night ? rgba(0x8e, 0x58, 0x74) : rgba(0xf6, 0xc6, 0xd8));
+        ground(c, at({{6, 180, 2.0f}, {3, 61, 0.2f}}, 205), night ? rgba(0x34, 0x4c, 0x36) : rgba(0x98, 0xc9, 0x7c));
+    } else if (id == "summer") {
+        sky(c, night ? rgba(0x1c, 0x24, 0x36) : rgba(0xd6, 0xec, 0xfa), bg, 180);
+        if (night) {
+            stars(c, rgba(0xe8, 0xe8, 0xf4), 120);
+            moon(c, 214, 132, 11, rgba(0xf1, 0xe6, 0xc0), mix(rgba(0x1c, 0x24, 0x36), bg, 0.3f));
+        } else {
+            sun(c, 214, 140, 15, rgba(0xf8, 0xc8, 0x4a), rgba(0xfa, 0xdf, 0x8c));
+        }
+        ground(c, at({{10, 260, 1.1f}, {4, 90, 0.3f}}, 170), night ? rgba(0x2a, 0x38, 0x2c) : rgba(0xcf, 0xdb, 0x8a));
+        ground(c, at({{7, 200, 2.4f}, {3, 70, 0.9f}}, 200), night ? rgba(0x30, 0x42, 0x30) : rgba(0xe6, 0xcf, 0x72));
+    } else if (id == "autumn") {
+        sky(c, night ? rgba(0x2a, 0x24, 0x2e) : rgba(0xf8, 0xe6, 0xd2), bg, 175);
+        if (night) stars(c, rgba(0xe8, 0xe0, 0xd8), 110);
+        ground(c, at({{10, 240, 0.7f}, {4, 83, 1.9f}}, 166), night ? rgba(0x3a, 0x30, 0x2a) : rgba(0xe6, 0xc0, 0x8e));
+        uint32_t trunk = night ? rgba(0x34, 0x2a, 0x26) : rgba(0x7a, 0x55, 0x3c);
+        tree(c, 52, 190, 58, trunk, night ? rgba(0x6a, 0x3c, 0x26) : rgba(0xe0, 0x8a, 0x3c),
+             night ? rgba(0x7a, 0x46, 0x2a) : rgba(0xea, 0xa6, 0x4c));
+        tree(c, 338, 196, 66, trunk, night ? rgba(0x70, 0x34, 0x28) : rgba(0xd2, 0x66, 0x3a),
+             night ? rgba(0x80, 0x42, 0x2c) : rgba(0xe4, 0x8e, 0x48));
+        ground(c, at({{6, 170, 0.3f}, {3, 57, 1.1f}}, 206), night ? rgba(0x42, 0x34, 0x2a) : rgba(0xd6, 0xa2, 0x6c));
+    } else if (id == "winter" || (id == "christmas" && t->fx == Fx::Snow)) {
+        uint32_t sky_top = night ? rgba(0x1a, 0x24, 0x38) : rgba(0xd8, 0xe6, 0xf4);
+        sky(c, sky_top, bg, 175);
+        if (night) {
+            stars(c, rgba(0xee, 0xf2, 0xfa), 120);
+            moon(c, 150, 136, 10, rgba(0xee, 0xf2, 0xfa), mix(sky_top, bg, 0.25f));
+        }
+        uint32_t far = night ? rgba(0x2e, 0x3a, 0x50) : rgba(0xc4, 0xd5, 0xe8);
+        uint32_t near = night ? rgba(0x3c, 0x48, 0x5e) : rgba(0xe4, 0xec, 0xf6);
+        uint32_t pines = night ? rgba(0x22, 0x34, 0x3a) : rgba(0x6e, 0x92, 0x9e);
+        uint32_t snow = night ? rgba(0x5a, 0x66, 0x7c) : rgba(0xf6, 0xf9, 0xfc);
+        ground(c, at({{9, 250, 0.2f}, {4, 87, 1.4f}}, 168), far);
+        if (id == "winter") {
+            for (float x : {250.f, 282.f, 300.f, 330.f, 352.f, 384.f})
+                pine(c, x, 176 + 6 * std::sin(x), 40 + 14 * std::fabs(std::sin(x * 1.7f)), pines, snow);
+        } else {
+            // a little village with lit windows
+            uint32_t wall = night ? rgba(0x3a, 0x34, 0x40) : rgba(0xc9, 0xa8, 0x8e);
+            uint32_t wall2 = night ? rgba(0x34, 0x3a, 0x4a) : rgba(0xb6, 0x9a, 0xa8);
+            uint32_t roof = night ? rgba(0x5a, 0x66, 0x7c) : rgba(0xf8, 0xfa, 0xfd);
+            uint32_t lit = night ? rgba(0xf2, 0xc8, 0x6a) : rgba(0xf6, 0xd6, 0x8a);
+            struct House {
+                int x, w, h;
+            };
+            int i = 0;
+            for (House hs : {House{236, 30, 22}, House{272, 24, 30}, House{302, 34, 20}, House{342, 26, 26},
+                             House{372, 30, 22}}) {
+                int base = 182 + (i % 2) * 3, top = base - hs.h;
+                rect(c, hs.x, top, hs.w, hs.h, i % 2 ? wall2 : wall);
+                for (int r = 0; r <= hs.w / 2 + 3; r++)  // a snowy roof
+                    for (int x = hs.x - 3 + r; x <= hs.x + hs.w + 2 - r; x++) put(c, x, top - r, roof);
+                rect(c, hs.x + hs.w - 8, top - hs.w / 2 - 4, 4, 8, i % 2 ? wall : wall2);  // a chimney
+                for (int wx = hs.x + 4; wx + 4 <= hs.x + hs.w - 3; wx += 9) rect(c, wx, top + 5, 4, 5, lit);
+                i++;
+            }
+        }
+        ground(c, at({{6, 190, 1.0f}, {3, 66, 2.2f}}, 204), near);
+        if (id == "christmas") {
+            // a tree with a star and lights
+            pine(c, 60, 210, 70, night ? rgba(0x1e, 0x40, 0x30) : rgba(0x4a, 0x8a, 0x5e));
+            uint32_t star = rgba(0xf2, 0xc1, 0x2e);
+            blob(c, 60, 140, 3.5f, 3.5f, star);
+            const uint32_t bulbs[] = {rgba(0xe0, 0x40, 0x40), rgba(0xf2, 0xc1, 0x2e), rgba(0x40, 0x90, 0xe0)};
+            int i = 0;
+            for (float yy : {160.f, 176.f, 192.f})
+                for (float k = -1; k <= 1.01f; k += 0.5f, i++)
+                    blob(c, 60 + k * (yy - 140) * 0.32f, yy + k * 2, 1.6f, 1.6f, bulbs[i % 3]);
+            // a snowman with a scarf and hat
+            uint32_t body = night ? rgba(0x8a, 0x94, 0xa8) : rgba(0xff, 0xff, 0xff);
+            uint32_t shade = night ? rgba(0x6a, 0x74, 0x8a) : rgba(0xd4, 0xe0, 0xee);
+            uint32_t coal = night ? rgba(0x14, 0x16, 0x1c) : rgba(0x3a, 0x3c, 0x44);
+            float sx = 178, sy = 224;
+            blob(c, sx + 1, sy - 12, 15, 13, shade);
+            blob(c, sx, sy - 13, 14, 12, body);
+            blob(c, sx + 1, sy - 33, 11, 10, shade);
+            blob(c, sx, sy - 34, 10, 9, body);
+            blob(c, sx, sy - 50, 7.5f, 7, body);
+            uint32_t scarf = night ? rgba(0x8a, 0x2a, 0x2a) : rgba(0xd2, 0x3a, 0x32);
+            rect(c, (int)sx - 8, (int)sy - 44, 16, 3, scarf);
+            rect(c, (int)sx + 3, (int)sy - 44, 3, 9, scarf);
+            rect(c, (int)sx - 7, (int)sy - 58, 14, 2, coal);  // the hat
+            rect(c, (int)sx - 5, (int)sy - 67, 10, 9, coal);
+            blob(c, sx - 3, sy - 52, 1, 1, coal);
+            blob(c, sx + 3, sy - 52, 1, 1, coal);
+            stroke(c, sx, sy - 50, sx + 6, sy - 49, 1.4f, rgba(0xf0, 0x8a, 0x30));  // the carrot
+            for (float by : {sy - 38, sy - 31, sy - 18}) blob(c, sx, by, 1.1f, 1.1f, coal);
+            stroke(c, sx - 10, sy - 36, sx - 22, sy - 44, 1.4f, coal);  // twig arms
+            stroke(c, sx + 10, sy - 36, sx + 21, sy - 46, 1.4f, coal);
+            santa(c, 372, 104, night);
+        }
+    } else if (id == "christmas") {
+        // the summer Christmas: a beach at the end of the day
+        uint32_t sky_top = night ? rgba(0x24, 0x22, 0x36) : rgba(0xfb, 0xe2, 0xc8);
+        sky(c, sky_top, bg, 160);
+        if (night) {
+            stars(c, rgba(0xf0, 0xec, 0xf4), 110);
+            moon(c, 214, 118, 10, rgba(0xf4, 0xea, 0xc8), mix(sky_top, bg, 0.25f));
+        } else {
+            sun(c, 214, 146, 15, rgba(0xf6, 0xb0, 0x4a), rgba(0xf9, 0xcf, 0x8a));
+        }
+        uint32_t sea = night ? rgba(0x22, 0x3a, 0x50) : rgba(0x9c, 0xd2, 0xe2);
+        uint32_t sea2 = night ? rgba(0x2a, 0x46, 0x5c) : rgba(0x7e, 0xc2, 0xd8);
+        for (int y = 150; y < H; y++)
+            for (int x = 0; x < W; x++) put(c, x, y, mix(sea, sea2, (y - 150) / 60.0f));
+        ground(c, at({{5, 300, 0.6f}, {2, 77, 1.2f}}, 196), night ? rgba(0x4a, 0x44, 0x38) : rgba(0xf2, 0xde, 0xb0));
+        // a palm, leaning over the sand
+        uint32_t trunk = night ? rgba(0x4a, 0x3c, 0x30) : rgba(0xa0, 0x7c, 0x58);
+        uint32_t frond = night ? rgba(0x22, 0x3e, 0x2c) : rgba(0x4e, 0x9a, 0x5a);
+        float tx = 70, ty = 144;  // the crown
+        for (float k = 0; k <= 1; k += 0.02f) {
+            float x = 52 + (tx - 52) * k + 10 * std::sin(k * PI), y = 224 + (ty - 224) * k;
+            blob(c, x, y, 3.2f - 1.2f * k, 2, trunk);
+        }
+        for (float ang : {-2.9f, -2.3f, -1.6f, -0.9f, -0.3f, 0.25f}) {
+            // a frond: out from the crown, drooping towards its tip
+            float len = 34 + 6 * std::cos(ang * 3);
+            for (float k = 0; k <= 1; k += 0.025f) {
+                float x = tx + std::cos(ang) * len * k, y = ty + std::sin(ang) * len * k + 22 * k * k;
+                blob(c, x, y, 2.6f * (1 - k) + 0.8f, 2.6f * (1 - k) + 0.8f, frond);
+                if (k > 0.15f && (int)(k * 40) % 3 == 0)  // leaflets
+                    stroke(c, x, y, x + std::cos(ang + 1.2f) * 5, y + 6, 1, frond);
+            }
+        }
+        blob(c, tx - 3, ty + 4, 3, 3, trunk);
+        blob(c, tx + 3, ty + 5, 3, 3, trunk);
+        // an umbrella and two loungers on the sand
+        uint32_t frame = night ? rgba(0x5a, 0x50, 0x46) : rgba(0x9a, 0x7a, 0x5a);
+        uint32_t stripe1 = night ? rgba(0x7a, 0x30, 0x30) : rgba(0xe0, 0x4a, 0x40);
+        uint32_t stripe2 = night ? rgba(0x6a, 0x66, 0x60) : rgba(0xfa, 0xf4, 0xe8);
+        uint32_t towel = night ? rgba(0x2a, 0x4a, 0x5a) : rgba(0x3a, 0x9a, 0xc0);
+        stroke(c, 300, 226, 306, 176, 2, frame);  // the umbrella's pole, leaning a little
+        for (int y = 168; y <= 184; y++)
+            for (int x = 276; x <= 336; x++) {
+                float dx = (x + 0.5f - 306) / 30.0f, dy = (y + 0.5f - 184) / 16.0f;
+                if (dy <= 0 && dx * dx + dy * dy <= 1)
+                    put(c, x, y, (int)std::floor((std::atan2(-dy, dx) / PI) * 6) % 2 ? stripe1 : stripe2);
+            }
+        auto lounger = [&](float x, float y, uint32_t cloth) {
+            // legs, the flat seat and the raised back, as a beach lounger
+            stroke(c, x, y, x + 2, y - 7, 1.5f, frame);
+            stroke(c, x + 26, y, x + 24, y - 7, 1.5f, frame);
+            stroke(c, x, y - 7, x + 26, y - 7, 2, frame);
+            stroke(c, x + 26, y - 7, x + 36, y - 20, 2, frame);
+            for (int i = 0; i < 4; i++) stroke(c, x + 2, y - 9 - i * 0.6f, x + 25, y - 9 - i * 0.6f, 1, cloth);
+            for (float k = 0; k <= 1; k += 0.05f) blob(c, x + 26 + 9 * k, y - 9 - 11 * k, 1.6f, 1.6f, cloth);
+        };
+        lounger(262, 228, towel);
+        lounger(316, 232, stripe1);
+        santa(c, 386, 128, night);
+    } else if (id == "new-year") {
+        uint32_t sky_top = night ? rgba(0x1c, 0x1a, 0x34) : rgba(0xe2, 0xdc, 0xf4);
+        sky(c, sky_top, bg, 190);
+        if (night) stars(c, rgba(0xee, 0xec, 0xfa), 130);
+        uint32_t far = night ? rgba(0x2a, 0x28, 0x46) : rgba(0xcc, 0xc8, 0xe4);
+        uint32_t nearc = night ? rgba(0x22, 0x20, 0x3a) : rgba(0xb4, 0xb0, 0xd4);
+        uint32_t win = night ? rgba(0xd8, 0xb8, 0x5a) : rgba(0xee, 0xee, 0xf8);
+        uint32_t seed = 99;
+        auto rnd = [&](int n) {
+            seed = seed * 1103515245u + 12345u;
+            return (int)((seed >> 8) % n);
+        };
+        for (int pass = 0; pass < 2; pass++) {
+            int x = -rnd(20);
+            while (x < W) {
+                int w = 18 + rnd(pass ? 26 : 20), h = pass ? 30 + rnd(50) : 45 + rnd(55);
+                int y = H - h;
+                rect(c, x, y, w, h, pass ? nearc : far);
+                if (pass == 0 && rnd(3) == 0) rect(c, x + w / 2 - 1, y - 12, 2, 12, far);  // a mast
+                if (pass)
+                    for (int wy = y + 5; wy < H - 4; wy += 8)
+                        for (int wx = x + 4; wx < x + w - 4; wx += 6)
+                            if (rnd(3)) rect(c, wx, wy, 2, 3, win);
+                x += w + (pass ? 3 + rnd(10) : rnd(6));
+            }
+        }
+    } else if (id == "halloween") {
+        uint32_t sky_top = night ? rgba(0x24, 0x1c, 0x30) : rgba(0xe8, 0xdc, 0xee);
+        sky(c, sky_top, bg, 180);
+        if (night) stars(c, rgba(0xee, 0xe6, 0xf4), 110);
+        blob(c, 214, 150, 30, 30, night ? rgba(0xf2, 0xe0, 0xa0) : rgba(0xf6, 0xe8, 0xb8), 0.18f);
+        blob(c, 214, 150, 21, 21, night ? rgba(0xf2, 0xe0, 0xa0) : rgba(0xf6, 0xe6, 0xb0));
+        ground(c, at({{8, 230, 0.9f}, {4, 71, 0.2f}}, 176), night ? rgba(0x34, 0x2a, 0x44) : rgba(0xc8, 0xb6, 0xd8));
+        uint32_t dark = night ? rgba(0x1a, 0x14, 0x22) : rgba(0x7c, 0x68, 0x8e);
+        bare_tree(c, 70, 206, 90, dark);
+        ground(c, at({{5, 190, 2.1f}, {2, 53, 0.4f}}, 208), night ? rgba(0x2a, 0x22, 0x36) : rgba(0xb0, 0x9c, 0xc6));
+        // a fence and two pumpkins
+        for (int x = 230; x < 330; x += 12) rect(c, x, 196 + (x % 3), 3, 20, dark);
+        rect(c, 228, 202, 104, 2, dark);
+        uint32_t orange = night ? rgba(0xb8, 0x5a, 0x1c) : rgba(0xf0, 0x92, 0x40);
+        blob(c, 352, 218, 11, 8, orange);
+        blob(c, 372, 222, 8, 6, orange);
+        rect(c, 351, 208, 2, 3, dark);
+    } else {
+        return;
+    }
+    // fade it all towards the background, so text over it stays easy to read
+    for (int y = SCENE_TOP; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            uint32_t& d = c.data()[(size_t)y * W + x];
+            d = mix(bg, d, fade);
+        }
+}
 
 float Particles::rnd() {
     seed_ ^= seed_ << 13;
@@ -383,6 +778,10 @@ void Particles::draw(Canvas& top, const Canvas& base, uint32_t bg) {
         }
         patches_.push_back({0, 0, top.width(), 10});
     }
+    g_backdrop = backdrop_;
+    struct Reset {
+        ~Reset() { g_backdrop = nullptr; }
+    } reset;
     for (auto& p : ps_) {
         switch (fx_) {
             case Fx::Snow: {

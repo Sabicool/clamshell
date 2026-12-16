@@ -344,6 +344,9 @@ private:
     std::string season_key_;  // what season_ was worked out from
     Particles fx_;
     std::unique_ptr<Canvas> fx_base_;
+    std::unique_ptr<Canvas> scene_;  // the theme's scene behind the deck list, drawn once
+    std::string scene_key_;
+    const Canvas* deck_scene();      // nullptr: no theme, or no scene for it
     void apply_theme();
     bool fx_mode() const;
     // the highlight in a list glides to the chosen row

@@ -34,6 +34,11 @@ const std::vector<SeasonTheme>& season_themes();
 // (an event near its day, otherwise the season). nullptr for "off".
 const SeasonTheme* resolve_theme(const std::string& id, bool southern, int month, int day);
 
+// The theme's scene behind the deck list (hills, trees, a skyline...), drawn
+// over the whole of `c` below the header and faded towards `bg` so the list
+// stays easy to read. Nothing is drawn for nullptr.
+void draw_scene(Canvas& c, const SeasonTheme* theme, bool night, uint32_t bg);
+
 // A small icon (about 12 px) centred on cx, cy
 void draw_icon(Canvas& c, Icon icon, int cx, int cy, bool night, uint8_t alpha = 255);
 
@@ -49,6 +54,9 @@ public:
     void draw(Canvas& top, const Canvas& base, uint32_t bg);
     // `base` was redrawn: nothing of the old particles is left on `top`
     void forget_patches() { patches_.clear(); }
+    // The background under the screen, when it isn't one plain colour (the deck
+    // list's scene): particles draw where `base` still shows it. nullptr: `bg`.
+    void set_backdrop(const Canvas* b) { backdrop_ = b; }
 
 private:
     struct P {
@@ -62,6 +70,7 @@ private:
     bool night_ = false;
     int w_ = 400, h_ = 240;
     const SeasonTheme* theme_ = nullptr;
+    const Canvas* backdrop_ = nullptr;
     std::vector<P> ps_;
     std::vector<Rect> patches_;
     int64_t last_ms_ = -1, next_burst_ms_ = 0;
