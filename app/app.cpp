@@ -55,6 +55,7 @@ void Settings::load(const std::string& path) {
     theme = j.value("theme", theme);
     if (theme == "christmas-2026") theme = "christmas";  // a 0.9.0 test build's name
     southern = j.value("southern", southern);
+    colour = j.value("colour", colour);
     check_updates = j.value("check_updates", check_updates);
     update_checked_day = j.value("update_checked_day", update_checked_day);
     if (j.contains("buttons") && j["buttons"].is_object())
@@ -73,7 +74,7 @@ void Settings::save(const std::string& path) const {
               {"reveal_hidden", reveal_hidden}, {"tz_auto", tz_auto}, {"run_scripts", run_scripts},
               {"scratchpad", scratchpad}, {"auto_sync", auto_sync}, {"ring_button", ring_button},
               {"check_updates", check_updates}, {"update_checked_day", update_checked_day},
-              {"animations", animations}, {"sounds", sounds}, {"theme", theme}, {"southern", southern}};
+              {"animations", animations}, {"sounds", sounds}, {"theme", theme}, {"southern", southern}, {"colour", colour}};
     if (minutes_west) j["minutes_west"] = *minutes_west;
     j["buttons"] = buttons;
     j["note_type_buttons"] = nt_buttons;
@@ -1165,8 +1166,9 @@ bool App::stereo(float depth, Canvas& left, Canvas& right) {
     // pixels each layer moves, per eye: the sky furthest back
     auto px = [&](float k) { return (int)std::lround(k * depth); };
     const Canvas& base = fx_base_ ? *fx_base_ : top;  // without the particles
-    compose_eye(left, top, base, *front, *scene_mid_, *scene_back_, px(3), px(1.5f), px(3), px(5));
-    compose_eye(right, top, base, *front, *scene_mid_, *scene_back_, -px(3), -px(1.5f), -px(3), -px(5));
+    compose_eye(left, top, base, *front, *scene_mid_, *scene_back_, px(3), px(1.5f), px(3), px(5), sel_bar_, px(1.5f));
+    compose_eye(right, top, base, *front, *scene_mid_, *scene_back_, -px(3), -px(1.5f), -px(3), -px(5), sel_bar_,
+                -px(1.5f));
     return true;
 }
 
@@ -1195,6 +1197,10 @@ void App::draw_decks() {
         top.push_clip({0, 42, 400, row_h * visible});
         top.fill_round_rect(14, (int)std::lround(hl), 372, row_h - 1, 6, t.accent);  // 14 px margins
         top.pop_clip();
+        int y0 = std::max(42, (int)std::lround(hl)), y1 = std::min(42 + row_h * visible, (int)std::lround(hl) + row_h - 1);
+        sel_bar_ = {14, y0, 372, std::max(0, y1 - y0)};
+    } else {
+        sel_bar_ = {0, 0, 0, 0};
     }
     for (int i = 0; i < visible && list_scroll_ + i < (int)rows_.size(); i++) {
         const DeckRow& r = rows_[list_scroll_ + i];
@@ -3140,12 +3146,28 @@ void App::draw_done() {
 
 // ---------------------------------------------------------------- settings
 
-static const char* SETTING_NAMES[] = {"Text size",          "Night mode",        "Theme",             "Hemisphere",        "Animations",        "Sounds",
+// Settings → Accent colour: the accent, by day and by night (brighter, for the dark background)
+static const struct {
+    const char *id, *name;
+    uint32_t day, night;
+} COLOURS[] = {
+    {"theme", "Theme's", 0, 0},
+    {"red", "Red", rgba(0xd3, 0x2f, 0x2f), rgba(0xe5, 0x53, 0x4b)},
+    {"orange", "Orange", rgba(0xd9, 0x48, 0x0f), rgba(0xf7, 0x67, 0x07)},
+    {"green", "Green", rgba(0x2b, 0x8a, 0x3e), rgba(0x37, 0xb2, 0x4d)},
+    {"teal", "Teal", rgba(0x0c, 0x85, 0x99), rgba(0x15, 0xaa, 0xbf)},
+    {"blue", "Blue", rgba(0x2f, 0x6f, 0xe0), rgba(0x4f, 0x8c, 0xf5)},
+    {"purple", "Purple", rgba(0x70, 0x48, 0xe8), rgba(0x84, 0x5e, 0xf7)},
+    {"pink", "Pink", rgba(0xd6, 0x33, 0x6c), rgba(0xf0, 0x65, 0x95)},
+    {"graphite", "Graphite", rgba(0x49, 0x50, 0x57), rgba(0x6c, 0x75, 0x7d)},
+};
+
+static const char* SETTING_NAMES[] = {"Text size",          "Night mode",        "Theme",             "Accent colour",     "Hemisphere",        "Animations",        "Sounds",
                                       "Time zone",
                                       "Download images automatically", "Sync automatically", "Run card scripts",
                                       "Buttons", "Sign in again", "Replace this 3DS copy with the server's",
                                       "Check for updates", "About"};
-static const int SETTING_COUNT = 15;
+static const int SETTING_COUNT = 16;
 static const int SETTING_VISIBLE = 11;
 
 void App::on_settings(const Input& in) {
@@ -3180,15 +3202,23 @@ void App::on_settings(const Input& in) {
             }
             break;
         case 3:
-            if (delta || activate) settings_.southern = !settings_.southern;
+            if (delta || activate) {
+                int n = (int)(sizeof COLOURS / sizeof *COLOURS), cur = 0;
+                for (int k = 0; k < n; k++)
+                    if (settings_.colour == COLOURS[k].id) cur = k;
+                settings_.colour = COLOURS[(cur + (delta ? delta : 1) + n) % n].id;
+            }
             break;
         case 4:
+            if (delta || activate) settings_.southern = !settings_.southern;
+            break;
+        case 5:
             if (delta || activate) {
                 settings_.animations = !settings_.animations;
                 end_transition();
             }
             break;
-        case 5:
+        case 6:
             if (delta || activate) {
                 settings_.sounds = !settings_.sounds;
                 if (settings_.sounds && !sounds_ready_) sounds_ready_ = pf_.start_sounds();
@@ -3196,42 +3226,42 @@ void App::on_settings(const Input& in) {
                 else sfx_played_ = true;  // and no click for turning them off
             }
             break;
-        case 6:
+        case 7:
             if (delta) {
                 settings_.minutes_west = settings_.minutes_west.value_or(0) - delta * 30;
                 settings_.tz_auto = false;
             }
             if (activate) settings_.tz_auto = true;
             break;
-        case 7:
+        case 8:
             if (delta || activate) settings_.auto_media = !settings_.auto_media;
             break;
-        case 8:
+        case 9:
             if (delta) settings_.auto_sync = (settings_.auto_sync + delta + 4) % 4;
             break;
-        case 9:
+        case 10:
             if (delta || activate) settings_.run_scripts = !settings_.run_scripts;
             break;
-        case 10:
+        case 11:
             if (activate || delta) open_buttons(0, Mode::Settings);
             break;
-        case 11:
+        case 12:
             if (activate) {
                 mode_ = Mode::Setup;  // choose AnkiWeb or your own server; B comes back
                 dirty = true;
             }
             break;
-        case 12:
+        case 13:
             if (activate) {
                 if (settings_.hkey.empty()) show_message("Not signed in", "Sign in first.", Mode::Settings);
                 else confirm_download(true);
             }
             break;
-        case 13:
+        case 14:
             if (delta) settings_.check_updates = !settings_.check_updates;
             else if (activate) update_flow(false);
             break;
-        case 14:
+        case 15:
             if (activate)
                 show_message("About " APP_NAME,
                              std::string("Version " ANKI3DS_VERSION_LABEL ". ") +
@@ -3255,7 +3285,7 @@ void App::on_settings(const Input& in) {
                              Mode::Settings);
             break;
     }
-    if (delta || (activate && setting_sel_ <= 5)) settings_.save(settings_path_);
+    if (delta || (activate && setting_sel_ <= 6)) settings_.save(settings_path_);
 }
 
 void App::draw_settings() {
@@ -3286,22 +3316,29 @@ void App::draw_settings() {
                 value = "‹ " + name + " ›";
                 break;
             }
-            case 3: value = std::string("‹ ") + (settings_.southern ? "Southern" : "Northern") + " ›"; break;
-            case 4: value = settings_.animations ? "On" : "Off"; break;
-            case 5: value = !settings_.sounds ? "Off" : sounds_ready_ ? "On" : "On (no sound)"; break;
-            case 6:
+            case 3: {
+                std::string name = "Theme's";
+                for (auto& c : COLOURS)
+                    if (settings_.colour == c.id) name = c.name;
+                value = "‹ " + name + " ›";
+                break;
+            }
+            case 4: value = std::string("‹ ") + (settings_.southern ? "Southern" : "Northern") + " ›"; break;
+            case 5: value = settings_.animations ? "On" : "Off"; break;
+            case 6: value = !settings_.sounds ? "Off" : sounds_ready_ ? "On" : "On (no sound)"; break;
+            case 7:
                 value = "‹ " + fmt_offset(settings_.minutes_west.value_or(0)) + (settings_.tz_auto ? " (auto)" : "") + " ›";
                 break;
-            case 7: value = settings_.auto_media ? "On" : "Off"; break;
-            case 8: {
+            case 8: value = settings_.auto_media ? "On" : "Off"; break;
+            case 9: {
                 static const char* names[] = {"Off", "When opened", "After studying", "Both"};
                 value = std::string("‹ ") + names[settings_.auto_sync & 3] + " ›";
                 break;
             }
-            case 9: value = settings_.run_scripts ? "On" : "Off"; break;
-            case 10: value = "›"; break;
-            case 11: value = settings_.hkey.empty() ? "Not signed in" : "Signed in"; break;
-            case 13: value = std::string("‹ ") + (settings_.check_updates ? "Daily" : "Off") + " ›"; break;
+            case 10: value = settings_.run_scripts ? "On" : "Off"; break;
+            case 11: value = "›"; break;
+            case 12: value = settings_.hkey.empty() ? "Not signed in" : "Signed in"; break;
+            case 14: value = std::string("‹ ") + (settings_.check_updates ? "Daily" : "Off") + " ›"; break;
             default: break;
         }
         if (!value.empty()) text(top, fonts_, 386 - text_w(fonts_, value, 14), (float)y + 2, value, 14, tc);
@@ -3318,52 +3355,56 @@ void App::draw_settings() {
                    "stay still when Animations is off.";
             break;
         case 3:
+            help = "The colour of the highlight, buttons and other accents. Theme's uses the theme's own colour "
+                   "(red at Christmas, orange at Halloween), or blue when Theme is off.";
+            break;
+        case 4:
             help = "Which half of the world you're in, so that Seasonal brings snow in July in Australia and in "
                    "January in Europe, and Christmas comes in summer in the south, with blossoms instead of snow.";
             break;
-        case 4:
+        case 5:
             help = "Screens slide and fade into each other, buttons sink when pressed, the highlight glides "
                    "between rows, and confetti for a finished deck. Cards themselves are never animated, so "
                    "studying is just as quick either way.";
             break;
-        case 5:
+        case 6:
             help = sounds_ready_ || !settings_.sounds
                        ? "Soft clicks in the menus, a chime for each rating and for a finished deck. The 3DS's "
                          "volume slider sets how loud."
                        : "This 3DS can't play sounds yet: it needs its sound firmware copied to the SD card "
                          "(sdmc:/3ds/dspfirm.cdc). Run the DSP1 app once, then restart Clamshell.";
             break;
-        case 6:
+        case 7:
             help = "The 3DS clock has no time zone. 'Auto' uses the offset desktop Anki last recorded, so daylight "
                    "saving follows your other devices after a sync. Use ◀ ▶ to set it by hand, A to go back to auto. "
                    "The server refuses syncs if clocks disagree by more than 5 minutes.";
             break;
-        case 7: help = "When you open a deck, fetch any of its images that aren't on the SD card yet."; break;
-        case 8:
+        case 8: help = "When you open a deck, fetch any of its images that aren't on the SD card yet."; break;
+        case 9:
             help = "Sync when Clamshell opens, after you finish studying a deck, both, or only when you press X. "
                    "If it can't connect (for example away from home), it says so on the deck list and you can "
                    "keep studying.";
             break;
-        case 9:
+        case 10:
             help = "Runs the JavaScript in card templates (for example Malleus one-by-one clozes: press ▶ to reveal "
                    "the next line, ◀ to hide it). Turn off if a deck's cards misbehave.";
             break;
-        case 10:
+        case 11:
             help = "Choose what L, R, ZL, ZR and ◀ ▶ do while reviewing: page, extra sections, undo, flags, or a "
                    "keyboard key for decks with their own shortcuts. Press A to open.";
             break;
-        case 11: help = "Sign in again or switch between AnkiWeb and your own server. Now: " + settings_.endpoint; break;
-        case 12:
+        case 12: help = "Sign in again or switch between AnkiWeb and your own server. Now: " + settings_.endpoint; break;
+        case 13:
             help = "Downloads the whole collection from the sync server again. Reviews on this 3DS that haven't "
                    "been synced will be lost.";
             break;
-        case 13:
+        case 14:
             help = pf_.update_asset().empty()
                        ? "This copy can't update itself: get new versions from github.com/" CLAMSHELL_REPO "/releases."
                        : "Once a day, when Clamshell opens, look on GitHub for a newer version and offer to install it. "
                          "◀ ▶: daily or off. A: look now.";
             break;
-        default: help = "Version " ANKI3DS_VERSION_LABEL ". Expect rough edges."; break;
+        default: help = "Version " ANKI3DS_VERSION_LABEL ". Press A for sync details, where the logs are, and how to report a problem."; break;
     }
     paragraph(bottom, fonts_, 12, 12, 296, help, 14, t.text);
     text(bottom, fonts_, 12, 214, "A: select   ◀ ▶: change   B: back", 12, t.dim);
@@ -3476,11 +3517,14 @@ void App::apply_theme() {
     gmtime_r(&now, &tmv);  // the clock is local time
     std::string key = settings_.theme + (settings_.southern ? "/s/" : "/n/") + std::to_string(tmv.tm_year) + "-" +
                       std::to_string(tmv.tm_yday) + (settings_.night ? "/night" : "/day") +
-                      (settings_.animations ? "/moving" : "");
+                      (settings_.animations ? "/moving" : "") + "/" + settings_.colour;
     if (key == season_key_) return;
     season_key_ = key;
     season_ = resolve_theme(settings_.theme, settings_.southern, tmv.tm_mon + 1, tmv.tm_mday);
-    ui::set_accent(season_ ? season_->accent_day : 0, season_ ? season_->accent_night : 0);
+    uint32_t day = season_ ? season_->accent_day : 0, night = season_ ? season_->accent_night : 0;
+    for (auto& c : COLOURS)
+        if (settings_.colour == c.id && c.day) day = c.day, night = c.night;
+    ui::set_accent(day, night);
     fx_.start(settings_.animations ? season_ : nullptr, settings_.night, 400, 240);
     fx_base_.reset();
 }

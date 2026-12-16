@@ -47,7 +47,8 @@ void draw_scene(Canvas& c, const SeasonTheme* theme, bool night, uint32_t bg, Ca
 // `base` is the screen before the particles went on: they come out of it by
 // s_particles (shifted the other way), over the rest.
 void compose_eye(Canvas& out, const Canvas& top, const Canvas& base, const Canvas& front, const Canvas& mid,
-                 const Canvas& back, int s_particles, int s_front, int s_mid, int s_back);
+                 const Canvas& back, int s_particles, int s_front, int s_mid, int s_back,
+                 const Rect& bar = {0, 0, 0, 0}, int s_bar = 0);  // the highlighted row, a little out of the screen
 
 // A small icon (about 12 px) centred on cx, cy
 void draw_icon(Canvas& c, Icon icon, int cx, int cy, bool night, uint8_t alpha = 255);

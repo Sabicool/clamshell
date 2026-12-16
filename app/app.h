@@ -99,6 +99,7 @@ struct Settings {
     bool sounds = true;           // clicks and chimes (app/sfx.h)
     std::string theme = "off";    // app/season.h: "off", "seasonal" or one theme's id
     bool southern = false;        // for "seasonal": seasons of the southern hemisphere
+    std::string colour = "theme";  // the highlight colour: "theme" (the theme's, else blue) or one of COLOURS
     bool check_updates = true;    // look for a newer Clamshell once a day
     int64_t update_checked_day = 0;  // the day (local) it last looked
     void load(const std::string& path);
@@ -125,6 +126,7 @@ public:
     // The 3D slider, before each frame: particles come out of the screen in 3D
     void set_stereo_depth(float depth);
     float stereo_depth_ = 0;
+    Rect sel_bar_{0, 0, 0, 0};  // the deck highlight as last drawn, for 3D
     Canvas top{400, 240}, bottom{320, 240};
     bool dirty = true;
     uint32_t draws = 0;  // goes up whenever top or bottom is redrawn: the platform copies them to the screens then

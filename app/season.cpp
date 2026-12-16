@@ -882,7 +882,8 @@ void Particles::draw(Canvas& top, const Canvas& base, uint32_t bg) {
 namespace anki {
 
 void compose_eye(Canvas& out, const Canvas& top, const Canvas& base, const Canvas& front, const Canvas& mid,
-                 const Canvas& back, int s_particles, int s_front, int s_mid, int s_back) {
+                 const Canvas& back, int s_particles, int s_front, int s_mid, int s_back, const Rect& bar,
+                 int s_bar) {
     const int W = top.width(), H = top.height();
     out.resize(W, H);
     auto cl = [W](int x) { return x < 0 ? 0 : x >= W ? W - 1 : x; };
@@ -901,7 +902,13 @@ void compose_eye(Canvas& out, const Canvas& top, const Canvas& base, const Canva
                 o[x] = t[x];
                 continue;
             }
-            if (u[x] != f[x]) {  // the list: at the screen
+            bool in_bar_row = bar.h > 0 && y >= bar.y && y < bar.y + bar.h;
+            if (in_bar_row && x - s_bar >= bar.x && x - s_bar < bar.x + bar.w) {  // the highlight, out a little
+                o[x] = u[x - s_bar];
+                continue;
+            }
+            bool uncovered = in_bar_row && x >= bar.x && x < bar.x + bar.w;  // where the bar moved off: the scene
+            if (!uncovered && u[x] != f[x]) {  // the list: at the screen
                 o[x] = u[x];
                 continue;
             }
