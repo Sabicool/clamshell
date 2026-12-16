@@ -1150,10 +1150,29 @@ const Canvas* App::deck_scene() {
         scene_key_ = key;
         const Theme& t = theme(settings_.night);
         scene_ = std::make_unique<Canvas>();
+        scene_back_ = std::make_unique<Canvas>();
+        scene_mid_ = std::make_unique<Canvas>();
         scene_->resize(400, 240, t.bg);
-        draw_scene(*scene_, season_, settings_.night, t.bg);
+        draw_scene(*scene_, season_, settings_.night, t.bg, scene_back_.get(), scene_mid_.get());
     }
     return scene_.get();
+}
+
+bool App::stereo(float depth, Canvas& left, Canvas& right) {
+    if (mode_ != Mode::Decks || trans_old_top_ || depth <= 0) return false;
+    const Canvas* front = deck_scene();
+    if (!front || !scene_back_ || !scene_mid_) return false;
+    // pixels each layer moves, per eye: the sky furthest back
+    auto px = [&](float k) { return (int)std::lround(k * depth); };
+    const Canvas& base = fx_base_ ? *fx_base_ : top;  // without the particles
+    compose_eye(left, top, base, *front, *scene_mid_, *scene_back_, px(3), px(1.5f), px(3), px(5));
+    compose_eye(right, top, base, *front, *scene_mid_, *scene_back_, -px(3), -px(1.5f), -px(3), -px(5));
+    return true;
+}
+
+void App::set_stereo_depth(float depth) {
+    if ((depth > 0) != (stereo_depth_ > 0)) dirty = true;  // particles change between behind and over the list
+    stereo_depth_ = depth;
 }
 
 void App::draw_decks() {
@@ -3538,6 +3557,7 @@ void App::draw() {
         else *fx_base_ = top;
         fx_.forget_patches();
         fx_.set_backdrop(mode_ == Mode::Decks ? deck_scene() : nullptr);
+        fx_.set_in_front(mode_ == Mode::Decks && stereo_depth_ > 0 && deck_scene());
         if (!trans_old_top_) fx_.draw(top, *fx_base_, theme(settings_.night).bg);
     } else {
         fx_base_.reset();

@@ -37,7 +37,17 @@ const SeasonTheme* resolve_theme(const std::string& id, bool southern, int month
 // The theme's scene behind the deck list (hills, trees, a skyline...), drawn
 // over the whole of `c` below the header and faded towards `bg` so the list
 // stays easy to read. Nothing is drawn for nullptr.
-void draw_scene(Canvas& c, const SeasonTheme* theme, bool night, uint32_t bg);
+// For 3D, back and mid (if given) get the scene as far as its sky, and as far
+// as its middle distance: what each adds is a layer at its own depth.
+void draw_scene(Canvas& c, const SeasonTheme* theme, bool night, uint32_t bg, Canvas* back = nullptr,
+                Canvas* mid = nullptr);
+// One eye's view of the deck screen in 3D. `top` is the screen as drawn over
+// `front` (the whole scene): where they differ (the list, header, particles)
+// stays at the screen; the scene's layers behind it are shifted s_* pixels.
+// `base` is the screen before the particles went on: they come out of it by
+// s_particles (shifted the other way), over the rest.
+void compose_eye(Canvas& out, const Canvas& top, const Canvas& base, const Canvas& front, const Canvas& mid,
+                 const Canvas& back, int s_particles, int s_front, int s_mid, int s_back);
 
 // A small icon (about 12 px) centred on cx, cy
 void draw_icon(Canvas& c, Icon icon, int cx, int cy, bool night, uint8_t alpha = 255);
@@ -57,6 +67,9 @@ public:
     // The background under the screen, when it isn't one plain colour (the deck
     // list's scene): particles draw where `base` still shows it. nullptr: `bg`.
     void set_backdrop(const Canvas* b) { backdrop_ = b; }
+    // In 3D the particles come out of the screen, so they drift over the list
+    // too, rather than behind it
+    void set_in_front(bool f) { in_front_ = f; }
 
 private:
     struct P {
@@ -71,6 +84,7 @@ private:
     int w_ = 400, h_ = 240;
     const SeasonTheme* theme_ = nullptr;
     const Canvas* backdrop_ = nullptr;
+    bool in_front_ = false;
     std::vector<P> ps_;
     std::vector<Rect> patches_;
     int64_t last_ms_ = -1, next_burst_ms_ = 0;

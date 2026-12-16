@@ -37,7 +37,11 @@ Then point desktop Anki at it (Preferences → Syncing → Self-hosted sync serv
 
 You need a New 3DS or New 2DS XL with the Homebrew Launcher (any custom firmware set-up, e.g. from [3ds.hacks.guide](https://3ds.hacks.guide/)). The original 3DS and 2DS have not been formally tested and probably don't have the memory or speed for Anki's backend. I don't have any intention on developing support for them.
 
-1. **Install the app.** From the [latest release](https://github.com/Sabicool/clamshell/releases), either install `clamshell.cia` with FBI so Clamshell is on the HOME Menu, or copy `clamshell.3dsx` to `sdmc:/3ds/` to open it from the Homebrew Launcher.
+1. **Install the app.** The quickest way is to scan this QR code with FBI (Remote Install → Scan QR Code). It always fetches the CIA from the latest release, and puts Clamshell on the HOME Menu.
+
+   <p align="center"><img src="docs/qr-cia.png" alt="QR code for the latest clamshell.cia" width="160"></p>
+
+   Or download it from the [latest release](https://github.com/Sabicool/clamshell/releases/latest): install `clamshell.cia` with FBI, or copy `clamshell.3dsx` to `sdmc:/3ds/` to open it from the Homebrew Launcher. FBI's QR install only takes CIAs, so the 3dsx has no QR code.
 2. **Sync desktop Anki** so AnkiWeb has your latest reviews.
 3. **On the 3DS**, open Clamshell from the Homebrew Launcher, choose **Sign in to AnkiWeb**, and enter your AnkiWeb email and password. It downloads your collection; a large one takes a few minutes over the 3DS's Wi-Fi. (Using your own sync server instead? Choose **Use my own sync server** and enter its address too; see [Syncing and AnkiWeb](#syncing-and-ankiweb).)
 4. **Check the clock.** The 3DS has no time zone setting, so the app uses the one desktop Anki recorded (Settings → Time zone, marked *auto*). If the time on the deck list is wrong, fix the 3DS's date and time in System Settings; servers refuse to sync when clocks are more than five minutes apart.

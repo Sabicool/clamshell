@@ -11,13 +11,14 @@ const float PI = 3.1415927f;
 
 // While particles draw over a scene: what the background is at each pixel
 const Canvas* g_backdrop = nullptr;
+bool g_over_all = false;  // in 3D: particles over everything
 
 // Blends col (its alpha scaled by a, 0..255) onto c at x, y, but only where the
 // screen without particles (base) shows `only`, or the scene behind the deck
 // list (g_backdrop): particles pass behind things.
 inline void plot(Canvas& c, const Canvas* base, uint32_t only, int x, int y, uint32_t col, int a) {
     if (x < 0 || y < 0 || x >= c.width() || y >= c.height() || a <= 0) return;
-    if (base && base->get(x, y) != (g_backdrop ? g_backdrop->get(x, y) : only)) return;
+    if (base && !g_over_all && base->get(x, y) != (g_backdrop ? g_backdrop->get(x, y) : only)) return;
     a = a * (int)(col >> 24) / 255;
     uint32_t* d = c.data() + (size_t)y * c.width() + x;
     uint32_t p = *d;
@@ -366,7 +367,14 @@ void santa(Canvas& c, float x, float y, bool night) {
 
 }  // namespace
 
-void draw_scene(Canvas& c, const SeasonTheme* t, bool night, uint32_t bg) {
+void draw_scene(Canvas& c, const SeasonTheme* t, bool night, uint32_t bg, Canvas* back, Canvas* mid) {
+    // the layers for 3D: the scene as far as the sky, then the middle distance
+    bool staged[2] = {false, false};
+    auto stage = [&](int k) {
+        if (k == 0 && back) *back = c;
+        if (k == 1 && mid) *mid = c;
+        staged[k] = true;
+    };
     if (!t || t->fx == Fx::None) return;
     std::string id = t->id;
     const int W = c.width(), H = c.height();
@@ -382,7 +390,9 @@ void draw_scene(Canvas& c, const SeasonTheme* t, bool night, uint32_t bg) {
     if (id == "spring") {
         sky(c, night ? rgba(0x22, 0x26, 0x3a) : rgba(0xdd, 0xec, 0xf8), bg, 170);
         if (night) stars(c, rgba(0xe8, 0xe8, 0xf4), 110);
+        stage(0);
         ground(c, at({{9, 230, 0.4f}, {5, 97, 1.3f}}, 168), night ? rgba(0x2e, 0x40, 0x33) : rgba(0xb4, 0xd8, 0x9a));
+        stage(1);
         tree(c, 330, 196, 70, night ? rgba(0x3a, 0x30, 0x2c) : rgba(0x8a, 0x66, 0x52),
              night ? rgba(0x7a, 0x4a, 0x64) : rgba(0xf2, 0xb4, 0xcc), night ? rgba(0x8e, 0x58, 0x74) : rgba(0xf6, 0xc6, 0xd8));
         tree(c, 372, 204, 48, night ? rgba(0x3a, 0x30, 0x2c) : rgba(0x8a, 0x66, 0x52),
@@ -396,12 +406,16 @@ void draw_scene(Canvas& c, const SeasonTheme* t, bool night, uint32_t bg) {
         } else {
             sun(c, 214, 140, 15, rgba(0xf8, 0xc8, 0x4a), rgba(0xfa, 0xdf, 0x8c));
         }
+        stage(0);
         ground(c, at({{10, 260, 1.1f}, {4, 90, 0.3f}}, 170), night ? rgba(0x2a, 0x38, 0x2c) : rgba(0xcf, 0xdb, 0x8a));
+        stage(1);
         ground(c, at({{7, 200, 2.4f}, {3, 70, 0.9f}}, 200), night ? rgba(0x30, 0x42, 0x30) : rgba(0xe6, 0xcf, 0x72));
     } else if (id == "autumn") {
         sky(c, night ? rgba(0x2a, 0x24, 0x2e) : rgba(0xf8, 0xe6, 0xd2), bg, 175);
         if (night) stars(c, rgba(0xe8, 0xe0, 0xd8), 110);
+        stage(0);
         ground(c, at({{10, 240, 0.7f}, {4, 83, 1.9f}}, 166), night ? rgba(0x3a, 0x30, 0x2a) : rgba(0xe6, 0xc0, 0x8e));
+        stage(1);
         uint32_t trunk = night ? rgba(0x34, 0x2a, 0x26) : rgba(0x7a, 0x55, 0x3c);
         tree(c, 52, 190, 58, trunk, night ? rgba(0x6a, 0x3c, 0x26) : rgba(0xe0, 0x8a, 0x3c),
              night ? rgba(0x7a, 0x46, 0x2a) : rgba(0xea, 0xa6, 0x4c));
@@ -419,6 +433,7 @@ void draw_scene(Canvas& c, const SeasonTheme* t, bool night, uint32_t bg) {
         uint32_t near = night ? rgba(0x3c, 0x48, 0x5e) : rgba(0xe4, 0xec, 0xf6);
         uint32_t pines = night ? rgba(0x22, 0x34, 0x3a) : rgba(0x6e, 0x92, 0x9e);
         uint32_t snow = night ? rgba(0x5a, 0x66, 0x7c) : rgba(0xf6, 0xf9, 0xfc);
+        stage(0);
         ground(c, at({{9, 250, 0.2f}, {4, 87, 1.4f}}, 168), far);
         if (id == "winter") {
             for (float x : {250.f, 282.f, 300.f, 330.f, 352.f, 384.f})
@@ -444,6 +459,7 @@ void draw_scene(Canvas& c, const SeasonTheme* t, bool night, uint32_t bg) {
                 i++;
             }
         }
+        stage(1);
         ground(c, at({{6, 190, 1.0f}, {3, 66, 2.2f}}, 204), near);
         if (id == "christmas") {
             // a tree with a star and lights
@@ -490,8 +506,10 @@ void draw_scene(Canvas& c, const SeasonTheme* t, bool night, uint32_t bg) {
         }
         uint32_t sea = night ? rgba(0x22, 0x3a, 0x50) : rgba(0x9c, 0xd2, 0xe2);
         uint32_t sea2 = night ? rgba(0x2a, 0x46, 0x5c) : rgba(0x7e, 0xc2, 0xd8);
+        stage(0);
         for (int y = 150; y < H; y++)
             for (int x = 0; x < W; x++) put(c, x, y, mix(sea, sea2, (y - 150) / 60.0f));
+        stage(1);
         ground(c, at({{5, 300, 0.6f}, {2, 77, 1.2f}}, 196), night ? rgba(0x4a, 0x44, 0x38) : rgba(0xf2, 0xde, 0xb0));
         // a palm, leaning over the sand
         uint32_t trunk = night ? rgba(0x4a, 0x3c, 0x30) : rgba(0xa0, 0x7c, 0x58);
@@ -549,7 +567,9 @@ void draw_scene(Canvas& c, const SeasonTheme* t, bool night, uint32_t bg) {
             seed = seed * 1103515245u + 12345u;
             return (int)((seed >> 8) % n);
         };
+        stage(0);
         for (int pass = 0; pass < 2; pass++) {
+            if (pass == 1) stage(1);
             int x = -rnd(20);
             while (x < W) {
                 int w = 18 + rnd(pass ? 26 : 20), h = pass ? 30 + rnd(50) : 45 + rnd(55);
@@ -567,9 +587,11 @@ void draw_scene(Canvas& c, const SeasonTheme* t, bool night, uint32_t bg) {
         uint32_t sky_top = night ? rgba(0x24, 0x1c, 0x30) : rgba(0xe8, 0xdc, 0xee);
         sky(c, sky_top, bg, 180);
         if (night) stars(c, rgba(0xee, 0xe6, 0xf4), 110);
+        stage(0);
         blob(c, 214, 150, 30, 30, night ? rgba(0xf2, 0xe0, 0xa0) : rgba(0xf6, 0xe8, 0xb8), 0.18f);
         blob(c, 214, 150, 21, 21, night ? rgba(0xf2, 0xe0, 0xa0) : rgba(0xf6, 0xe6, 0xb0));
         ground(c, at({{8, 230, 0.9f}, {4, 71, 0.2f}}, 176), night ? rgba(0x34, 0x2a, 0x44) : rgba(0xc8, 0xb6, 0xd8));
+        stage(1);
         uint32_t dark = night ? rgba(0x1a, 0x14, 0x22) : rgba(0x7c, 0x68, 0x8e);
         bare_tree(c, 70, 206, 90, dark);
         ground(c, at({{5, 190, 2.1f}, {2, 53, 0.4f}}, 208), night ? rgba(0x2a, 0x22, 0x36) : rgba(0xb0, 0x9c, 0xc6));
@@ -583,12 +605,17 @@ void draw_scene(Canvas& c, const SeasonTheme* t, bool night, uint32_t bg) {
     } else {
         return;
     }
+    if (!staged[0]) stage(0);
+    if (!staged[1]) stage(1);
     // fade it all towards the background, so text over it stays easy to read
-    for (int y = SCENE_TOP; y < H; y++)
-        for (int x = 0; x < W; x++) {
-            uint32_t& d = c.data()[(size_t)y * W + x];
-            d = mix(bg, d, fade);
-        }
+    for (Canvas* l : {&c, back, mid}) {
+        if (!l) continue;
+        for (int y = SCENE_TOP; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                uint32_t& d = l->data()[(size_t)y * W + x];
+                d = mix(bg, d, fade);
+            }
+    }
 }
 
 float Particles::rnd() {
@@ -779,8 +806,12 @@ void Particles::draw(Canvas& top, const Canvas& base, uint32_t bg) {
         patches_.push_back({0, 0, top.width(), 10});
     }
     g_backdrop = backdrop_;
+    g_over_all = in_front_;
     struct Reset {
-        ~Reset() { g_backdrop = nullptr; }
+        ~Reset() {
+            g_backdrop = nullptr;
+            g_over_all = false;
+        }
     } reset;
     for (auto& p : ps_) {
         switch (fx_) {
@@ -842,6 +873,42 @@ void Particles::draw(Canvas& top, const Canvas& base, uint32_t bg) {
                 break;
             }
             default: break;
+        }
+    }
+}
+
+}  // namespace anki
+
+namespace anki {
+
+void compose_eye(Canvas& out, const Canvas& top, const Canvas& base, const Canvas& front, const Canvas& mid,
+                 const Canvas& back, int s_particles, int s_front, int s_mid, int s_back) {
+    const int W = top.width(), H = top.height();
+    out.resize(W, H);
+    auto cl = [W](int x) { return x < 0 ? 0 : x >= W ? W - 1 : x; };
+    for (int y = 0; y < H; y++) {
+        const uint32_t *t = top.data() + (size_t)y * W, *u = base.data() + (size_t)y * W,
+                       *f = front.data() + (size_t)y * W, *m = mid.data() + (size_t)y * W,
+                       *b = back.data() + (size_t)y * W;
+        uint32_t* o = out.data() + (size_t)y * W;
+        for (int x = 0; x < W; x++) {
+            int xp = cl(x - s_particles);
+            if (y >= 12 && t[xp] != u[xp]) {  // a particle, out of the screen (not the header's lights)
+                o[x] = t[xp];
+                continue;
+            }
+            if (y < 12) {  // the header, with its fairy lights
+                o[x] = t[x];
+                continue;
+            }
+            if (u[x] != f[x]) {  // the list: at the screen
+                o[x] = u[x];
+                continue;
+            }
+            int xf = cl(x + s_front), xm = cl(x + s_mid);
+            if (f[xf] != m[xf]) o[x] = f[xf];
+            else if (m[xm] != b[xm]) o[x] = m[xm];
+            else o[x] = b[cl(x + s_back)];
         }
     }
 }

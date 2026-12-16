@@ -3,6 +3,7 @@
 #include <3ds.h>
 #include <malloc.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -202,9 +203,9 @@ void swap_in_3dsx(const std::string& path) {
 
 // Converts a 0xAARRGGBB canvas into the 3DS framebuffer layout: BGR8, rotated
 // 90 degrees (each framebuffer "row" is a screen column, bottom-to-top).
-void blit(const Canvas& c, gfxScreen_t screen) {
+void blit(const Canvas& c, gfxScreen_t screen, gfx3dSide_t side = GFX_LEFT) {
     u16 fbw, fbh;  // fbw = 240 (screen height), fbh = 400/320 (screen width)
-    u8* fb = gfxGetFramebuffer(screen, GFX_LEFT, &fbw, &fbh);
+    u8* fb = gfxGetFramebuffer(screen, side, &fbw, &fbh);
     const int sw = c.width(), sh = c.height();
     const uint32_t* px = c.data();
     for (int x = 0; x < sw && x < fbh; x++) {
@@ -305,7 +306,9 @@ public:
     }
 
     void present(const Canvas& top, const Canvas& bottom) override {
-        blit(top, GFX_TOP);
+        // progress screens (syncing, loading) are flat: the same to both eyes in 3D
+        blit(top, GFX_TOP, GFX_LEFT);
+        if (gfxIs3D()) blit(top, GFX_TOP, GFX_RIGHT);
         blit(bottom, GFX_BOTTOM);
         gfxFlushBuffers();
         gfxSwapBuffers();
@@ -811,6 +814,10 @@ int main() {
     Input prev;
     uint32_t shown_draws = app.draws - 1;
     bool second_copy = true;
+    // 3D: on while the slider is up; the deck list's scene sits behind the screen
+    bool stereo_on = false;
+    int shown_depth = 0;
+    Canvas eye_left, eye_right;
     while (aptMainLoop()) {
         if (irrst_tries > 0 && irrst_frame++ % 30 == 0) {
             Result r = irrstInit();
@@ -825,13 +832,30 @@ int main() {
             irrst_last = r;
         }
         Input in = input.take();
+        int depth = (int)std::lround(osGet3DSliderState() * 20);  // in steps, so a resting slider doesn't redraw
+        app.set_stereo_depth(depth / 20.0f);
         if (!app.frame(in)) break;
+        if ((depth > 0) != stereo_on) {
+            stereo_on = depth > 0;
+            gfxSet3D(stereo_on);
+            shown_draws = app.draws - 1;  // both eyes need drawing
+        }
+        if (depth != shown_depth) {
+            shown_depth = depth;
+            shown_draws = app.draws - 1;
+        }
         // Copying the canvases to the screens costs a few milliseconds a
         // frame: only after a change, and once more for the second buffer.
         if (app.draws != shown_draws || second_copy) {
             second_copy = app.draws != shown_draws;
             shown_draws = app.draws;
-            blit(app.top, GFX_TOP);
+            if (stereo_on && app.stereo(depth / 20.0f, eye_left, eye_right)) {
+                blit(eye_left, GFX_TOP, GFX_LEFT);
+                blit(eye_right, GFX_TOP, GFX_RIGHT);
+            } else {
+                blit(app.top, GFX_TOP, GFX_LEFT);
+                if (stereo_on) blit(app.top, GFX_TOP, GFX_RIGHT);
+            }
             blit(app.bottom, GFX_BOTTOM);
             gfxFlushBuffers();
         }

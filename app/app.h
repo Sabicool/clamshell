@@ -118,6 +118,13 @@ public:
     void on_resume();
     // Runs one frame. Returns false when the user asks to quit.
     bool frame(const Input& raw);
+    // The top screen for each eye with the 3D slider at `depth` (0..1): the
+    // deck list's scene sits behind the screen. False where the screen is flat
+    // (show `top` to both eyes).
+    bool stereo(float depth, Canvas& left, Canvas& right);
+    // The 3D slider, before each frame: particles come out of the screen in 3D
+    void set_stereo_depth(float depth);
+    float stereo_depth_ = 0;
     Canvas top{400, 240}, bottom{320, 240};
     bool dirty = true;
     uint32_t draws = 0;  // goes up whenever top or bottom is redrawn: the platform copies them to the screens then
@@ -345,6 +352,7 @@ private:
     Particles fx_;
     std::unique_ptr<Canvas> fx_base_;
     std::unique_ptr<Canvas> scene_;  // the theme's scene behind the deck list, drawn once
+    std::unique_ptr<Canvas> scene_back_, scene_mid_;  // its layers, for 3D
     std::string scene_key_;
     const Canvas* deck_scene();      // nullptr: no theme, or no scene for it
     void apply_theme();

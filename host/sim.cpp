@@ -199,6 +199,28 @@ int main(int argc, char** argv) {
             app.frame(idle);
             save_shot(app, std::string(argv[3]) + "/" + name + ".png");
             fprintf(stderr, "[sim] shot %s\n", name.c_str());
+        } else if (cmd == "shot3d") {
+            // shot3d <name> <depth 0..1>: each eye's top screen side by side, and as a red-cyan anaglyph
+            std::string name;
+            float depth = 1;
+            ss >> name >> depth;
+            app.set_stereo_depth(depth);
+            app.dirty = true;
+            app.frame(idle);
+            Canvas l, r;
+            if (!app.stereo(depth, l, r)) l = r = app.top;
+            Canvas sbs, ana;
+            sbs.resize(l.width() * 2 + 8, l.height(), 0xFF808080);
+            ana.resize(l.width(), l.height());
+            for (int y = 0; y < l.height(); y++)
+                for (int x = 0; x < l.width(); x++) {
+                    sbs.data()[(size_t)y * sbs.width() + x] = l.get(x, y);
+                    sbs.data()[(size_t)y * sbs.width() + l.width() + 8 + x] = r.get(x, y);
+                    ana.data()[(size_t)y * l.width() + x] = 0xFF000000u | (l.get(x, y) & 0xFF0000) | (r.get(x, y) & 0xFFFF);
+                }
+            sbs.save_png(std::string(argv[3]) + "/" + name + "-sbs.png");
+            ana.save_png(std::string(argv[3]) + "/" + name + "-anaglyph.png");
+            fprintf(stderr, "[sim] shot3d %s\n", name.c_str());
         } else if (cmd == "snap") {
             // snap <name>: the screens as they are, mid-animation included
             std::string name;
