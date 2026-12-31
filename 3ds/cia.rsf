@@ -35,6 +35,10 @@ AccessControlInfo:
   IORegisterMapping:
     - 1ff50000-1ff57fff
     - 1ff70000-1ff77fff
+  # video memory: the HOME Menu's screens can be there, and libctru reads them
+  # when the keyboard or the error message opens. Without it, that crashes.
+  MemoryMapping:
+    - 1f000000-1f5fffff:r
   IdealProcessor                : 0
   AffinityMask                  : 3  # cores 0 and 1: the workers use core 1 (APT_SetAppCpuTimeLimit)
   Priority                      : 16

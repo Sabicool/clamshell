@@ -228,6 +228,7 @@ private:
     std::map<std::string, std::string> js_storage_;  // sessionStorage/localStorage for the session
     std::string current_html_;
     void render_current();
+    void free_for_card();  // memory ran out: drops what can be made again
     CardViewOptions view_options() const;
     // The likely next card, laid out while the answer is on screen so it
     // appears as soon as the answer is saved. Thrown away if a different card comes up.
@@ -292,7 +293,7 @@ private:
     void draw_menu();
     void card_action(CardAction op, int flag = 0);
 
-    // magnifier: part of the card, redrawn at 2x or 3x on the bottom screen
+    // magnifier: part of the card, redrawn at 1.2x to 3x on the bottom screen
     bool zoom_open_ = false;
     float zoom_scale_ = 2.0f;
     float zoom_x_ = 0, zoom_y_ = 0;  // top-left of the magnified area, in card pixels

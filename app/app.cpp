@@ -1043,6 +1043,10 @@ void App::full_download_flow() {
             Engine::NetProgress p = e->net_progress();
             size_t done = p.kind == "full" ? p.done : got.load(), total = p.kind == "full" ? p.total : of.load();
             if (!done && !total) return -1.0f;
+            if (total && done >= total) {
+                d = "Checking the collection";
+                return -1.0f;
+            }
             char buf[64];
             if (total) snprintf(buf, sizeof buf, "%.1f of %.1f MB", done / 1048576.0, total / 1048576.0);
             else snprintf(buf, sizeof buf, "%.1f MB", done / 1048576.0);
@@ -1829,8 +1833,20 @@ CardViewOptions App::view_options() const {
     return opt;
 }
 
+void App::free_for_card() {
+    prep_.wait();
+    cancel_prefetch();
+    clear_media_image_cache();
+    note("Memory ran out showing a card; freed the prepared cards and images, and tried again");
+}
+
 void App::render_current() {
-    view_->render(current_html_, rendered_.css, rendered_.ord, view_options());
+    try {
+        view_->render(current_html_, rendered_.css, rendered_.ord, view_options());
+    } catch (const std::bad_alloc&) {
+        free_for_card();
+        view_->render(current_html_, rendered_.css, rendered_.ord, view_options());
+    }
     dirty = true;
     zoom_dirty_ = true;
     if (zoom_open_) clamp_zoom();
@@ -2207,7 +2223,9 @@ void App::clear_scratch() {
 }
 
 static const Rect MORE_BTN{246, 4, 70, 30}, CLEAR_BTN{172, 4, 70, 30}, ZOOM_BTN{172, 4, 70, 30};
-static const Rect ZOOM_OUT{8, 4, 44, 26}, ZOOM_IN{56, 4, 44, 26}, ZOOM_CLOSE{246, 4, 70, 26};
+static const Rect ZOOM_CLOSE{246, 4, 70, 26};
+static const struct { float scale; const char* label; } ZOOMS[] = {{1.2f, "1.2×"}, {1.5f, "1.5×"}, {2.0f, "2×"}, {3.0f, "3×"}};
+static Rect zoom_button(int i) { return {8 + i * 48, 4, 44, 26}; }
 static const int ZOOM_TOP = 34;  // the magnified view sits below the toolbar
 
 void App::open_zoom() {
@@ -2251,9 +2269,10 @@ void App::on_zoom(const Input& in) {
         zoom_x_ = cx - 160 / ns;
         zoom_y_ = cy - (240 - ZOOM_TOP) / 2 / ns;
     };
-    if (in.touch_down && hit(ZOOM_OUT, in.tx, in.ty)) rescale(2.0f);
-    else if (in.touch_down && hit(ZOOM_IN, in.tx, in.ty)) rescale(3.0f);
-    else if (in.touching && in.ty >= ZOOM_TOP) {
+    if (in.touch_down && in.ty < ZOOM_TOP) {
+        for (int i = 0; i < (int)std::size(ZOOMS); i++)
+            if (hit(zoom_button(i), in.tx, in.ty)) rescale(ZOOMS[i].scale);
+    } else if (in.touching && in.ty >= ZOOM_TOP) {
         // drag: the card follows the stylus
         if (zoom_pen_x_ >= 0 && !in.touch_down) {
             zoom_x_ -= (in.tx - zoom_pen_x_) / zoom_scale_;
@@ -2281,16 +2300,21 @@ void App::draw_zoom() {
     const Theme& t = theme(settings_.night);
     bottom.resize(320, 240, t.bg);
     if (zoom_dirty_) {
-        view_->draw_zoomed(zoom_, zoom_scale_, zoom_x_, zoom_y_);
+        try {
+            view_->draw_zoomed(zoom_, zoom_scale_, zoom_x_, zoom_y_);
+        } catch (const std::bad_alloc&) {
+            free_for_card();
+            view_->draw_zoomed(zoom_, zoom_scale_, zoom_x_, zoom_y_);
+        }
         zoom_dirty_ = false;
     }
     for (int y = 0; y < zoom_.height() && ZOOM_TOP + y < 240; y++)
         std::copy(zoom_.data() + (size_t)y * 320, zoom_.data() + (size_t)y * 320 + 320,
                   bottom.data() + (size_t)(ZOOM_TOP + y) * 320);
     bottom.fill_rect(0, ZOOM_TOP - 1, 320, 1, t.border);
-    button(bottom, fonts_, {ZOOM_OUT, "2×", "", "", zoom_scale_ == 2.0f ? 0u : t.hard}, settings_.night);
-    button(bottom, fonts_, {ZOOM_IN, "3×", "", "", zoom_scale_ == 3.0f ? 0u : t.hard}, settings_.night);
-    text(bottom, fonts_, 108, 11, "drag to move", 12, t.dim);
+    for (int i = 0; i < (int)std::size(ZOOMS); i++)
+        button(bottom, fonts_, {zoom_button(i), ZOOMS[i].label, "", "", zoom_scale_ == ZOOMS[i].scale ? 0u : t.hard},
+               settings_.night);
     button(bottom, fonts_, {ZOOM_CLOSE, "Close", "", ""}, settings_.night);
 }
 

@@ -71,13 +71,19 @@ public:
     // Redraws part of the laid-out card at `scale` into `out` (keeping out's
     // size): the region starting at (src_x, src_y) in normal canvas pixels.
     // Text is drawn at the larger size and images from their full resolution.
-    void draw_zoomed(Canvas& out, float scale, float src_x, float src_y) const;
+    void draw_zoomed(Canvas& out, float scale, float src_x, float src_y);
 
 private:
     FontLib& fonts_;
     std::unique_ptr<CardContainer> container_;
     Canvas canvas_;
+    // The layout takes several MB and is only needed while painting, so render()
+    // drops it afterwards. The magnifier lays the card out again from html_
+    // when it opens and keeps the result until the next card.
+    void lay_out();
+    void drop_layout();
     std::shared_ptr<litehtml::document> doc_;
+    std::string html_;
     int content_h_ = 0;
     int answer_y_ = -1;
 };

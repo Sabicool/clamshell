@@ -1455,11 +1455,25 @@ static double now_ms() {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+void CardView::lay_out() {
+    double t0 = now_ms();
+    doc_ = document::createFromString(html_, container_.get());
+    double t1 = now_ms();
+    doc_->render((pixel_t)container_->layout_width());
+    g_render_times.parse_ms += t1 - t0;
+    g_render_times.layout_ms += now_ms() - t1;
+}
+
+void CardView::drop_layout() {
+    doc_.reset();
+    container_->handles.clear();
+}
+
 void CardView::render(const std::string& body_html, const std::string& css, int ord, const CardViewOptions& opt) {
     double t0 = now_ms();
+    drop_layout();
     container_->opt = opt;
     container_->zoom = opt.text_zoom > 0.1f ? opt.text_zoom : 1.0f;
-    container_->handles.clear();
     std::string body =
         emoji_to_images(render_mathjax_in_html(io_fallback(strip_scripts(body_html), opt.media_dir)), opt.emoji_dir);
     if (body.compare(0, 13, "<div id=\"qa\">") != 0) body = "<div id=\"qa\">" + body + "</div>";
@@ -1469,19 +1483,17 @@ void CardView::render(const std::string& body_html, const std::string& css, int 
     // css_token_type in css_tokenizer.h.)
     static const char* NIGHT_INLINE =
         " style=\"background-color: #2b2b2b !important; background-image: none !important; color: #e8e8e8 !important\"";
-    std::string doc_html = std::string("<html class=\"mobile") + (opt.night_mode ? " night-mode\"" : "\"") +
+    html_ = std::string("<html class=\"mobile") + (opt.night_mode ? " night-mode\"" : "\"") +
                            (opt.night_mode ? NIGHT_INLINE : "") + "><head><style>" + std::string(BASE_CSS) + css + COMPAT_CSS +
                            (opt.reveal_hidden ? std::string(REVEAL_CSS) : std::string()) +
                            (opt.night_mode ? std::string(NIGHT_CSS) : std::string()) +
                            "</style></head><body class=\"card card" + std::to_string(ord + 1) +
                            (opt.night_mode ? " nightMode night_mode\"" + std::string(NIGHT_INLINE) : std::string("\"")) + ">" + body +
                            "</body></html>";
-    double t1 = now_ms();
-    doc_ = document::createFromString(doc_html, container_.get());
-    auto& doc = doc_;
-    double t2 = now_ms();
+    g_render_times.prep_ms += now_ms() - t0;
     float zoom = container_->zoom;
-    doc->render((pixel_t)container_->layout_width());
+    lay_out();
+    auto& doc = doc_;
     double t3 = now_ms();
     int h = std::max((int)std::ceil(doc->height() * zoom), opt.viewport_height);
     h = std::min(h, opt.max_height);
@@ -1496,15 +1508,13 @@ void CardView::render(const std::string& body_html, const std::string& css, int 
     answer_y_ = -1;
     find_answer_anchor(doc->root(), answer_y_);
     if (answer_y_ >= 0) answer_y_ = (int)(answer_y_ * zoom);
-    double t4 = now_ms();
-    g_render_times.prep_ms += t1 - t0;
-    g_render_times.parse_ms += t2 - t1;
-    g_render_times.layout_ms += t3 - t2;
-    g_render_times.draw_ms += t4 - t3;
+    g_render_times.draw_ms += now_ms() - t3;
+    drop_layout();
 }
 
-void CardView::draw_zoomed(Canvas& out, float scale, float src_x, float src_y) const {
-    if (!doc_) return;
+void CardView::draw_zoomed(Canvas& out, float scale, float src_x, float src_y) {
+    if (html_.empty()) return;
+    if (!doc_) lay_out();
     CardContainer& c = *container_;
     // src_x/src_y are canvas pixels; the layout is canvas / zoom
     float total = scale * c.zoom;
